@@ -17,7 +17,7 @@ const decoder = new TextDecoder();
 
 const peer = await createLibp2p({
   addresses: {
-    listen: ["/ip4/127.0.0.1/tcp/0"],
+    listen: [process.env.MESH_LISTEN_ADDRESS ?? "/ip4/0.0.0.0/tcp/0"],
   },
   transports: [tcp()],
   connectionEncrypters: [noise()],
@@ -46,6 +46,8 @@ function broadcastPeerStatus() {
   const payload = JSON.stringify({
     type: "peer-status",
     peerCount: peer.getPeers().length,
+    peers: peer.getPeers().map(id => id.toString()),
+    peerId: peer.peerId.toString(),
   });
 
   for (const client of wss.clients) {
