@@ -25,7 +25,7 @@ function insideRing(x:number,y:number,ring:Point[]){
 export function parseBoundaries(input:unknown):Boundary[]{
   if(!input||typeof input!=="object")throw Error("Invalid boundary collection");
   const obj=input as {type?:unknown;features?:unknown};
-  if(obj.type!=="FeatureCollection"||!Array.isArray(obj.features)||obj.features.length===0||obj.features.length>500)throw Error("Invalid boundary collection");
+  if(obj.type!=="FeatureCollection"||!Array.isArray(obj.features)||obj.features.length===0||obj.features.length>10000)throw Error("Invalid boundary collection");
   const ids=new Set<string>();
   return obj.features.map(f=>{
     const id=f?.properties?.shapeID;

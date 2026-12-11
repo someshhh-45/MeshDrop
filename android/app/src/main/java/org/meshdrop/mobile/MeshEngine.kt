@@ -11,8 +11,11 @@ import java.util.concurrent.TimeUnit
 class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseable {
     val identity=DeviceIdentity()
     val database=MeshDatabase(context,identity)
-    val boundaries=BoundaryDatabase(context)
-    val policy=SearchPolicy()
+    private val privateMessages=PrivateMessages(context)
+    val credentials=ResponderCredentials(context,identity)
+    private val configuration=RoutingConfiguration(context)
+    val boundaries=BoundaryDatabase(context,configuration.boundaryLevel)
+    val policy=configuration.forCategory("Other")
     private val admission=AdmissionControl()
     private val worker=Executors.newSingleThreadScheduledExecutor()
     @Volatile private var fix:Position?=null
@@ -22,7 +25,7 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
     private val directPeers=java.util.concurrent.ConcurrentHashMap<InetSocketAddress,Long>()
     private val transport=MeshTransport(identity,{ currentPosition() },{ packet ->
         val now=System.currentTimeMillis()
-        if(!admission.allow("packet:"+packet.origin,now,30)) false else database.store(packet,now).also { if(it) notify() }
+        if(!admission.allow("packet:"+packet.origin,now,30)) false else receivePacket(packet,now)
     },{ packet,p -> eligible(packet,p) },policy,{ endpoint -> if(directPeers.size<64)directPeers[endpoint]=System.currentTimeMillis() })
     private val discovery=LanDiscovery(context,"MeshDrop-"+identity.id.take(12),{ peerCount=it; notify() },{ status=it; notify() },"_meshdrop-app._tcp.")
     private val direct=WifiDirectTransport(context,{ endpoint -> if(directPeers.size<64)directPeers[endpoint]=System.currentTimeMillis() },{ status=it; notify() })
@@ -38,13 +41,14 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
     fun updatePosition(value:Position) { if(value.reliable(System.currentTimeMillis()))fix=value; notify() }
     fun locationStatus(value:String) { locationStatus=value; notify() }
     private fun eligible(packet:MeshPacket,p:Position?):Boolean {
-        if(packet.body.getString("dataset")!=boundaries.dataset || boundaries.region(packet.position)!=packet.body.getString("region"))return false
+        if(packet.body.optString("policy")!=configuration.digest || packet.body.getString("dataset")!=boundaries.dataset || boundaries.region(packet.position)!=packet.body.getString("region"))return false
         // Default distance geocast allows useful responders across administrative borders.
-        if(packet.body.optBoolean("strictRegion",false) && (p==null || boundaries.region(p)!=packet.body.getString("region")))return false
-        return GeoPolicy.eligible(packet.position,p,policy.radii[packet.stage],System.currentTimeMillis())
+        if((configuration.strictRegion || packet.body.optBoolean("strictRegion",false)) && (p==null || boundaries.region(p)!=packet.body.getString("region")))return false
+        return GeoPolicy.eligible(packet.position,p,configuration.forCategory(packet.body.getString("category")).radii[packet.stage],System.currentTimeMillis())
     }
     fun request(category:String,text:String) {
         require(category in setOf("Medical","Rescue","Supplies","Other") && text.trim().length in 1..1000)
+        require(database.requests().size<100) { "Saved request storage full; retention cleanup is pending" }
         require(database.requests().count { it.getString("state") !in Lifecycle.terminal.map { s -> s.name } }<10) { "Active request limit reached" }
         require(admission.allow("local-request",System.currentTimeMillis(),3)) { "Please wait before creating another request" }
         val now=System.currentTimeMillis()
@@ -58,11 +62,13 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
             .put("root",root).put("origin",identity.id).put("requester",identity.id).put("kind",kind).put("text",text)
             .put("category",r.getString("category")).put("created",r.getLong("created")).put("expires",r.getLong("expires"))
             .put("position",r.getJSONArray("position")).put("stage",stage).put("dataset",r.getString("dataset")).put("region",r.getString("region"))
-            .put("strictRegion",false)
+            .put("strictRegion",configuration.strictRegion).put("policy",configuration.digest).put("encryptionKey",privateMessages.publicKey)
+        if(database.packets(System.currentTimeMillis()).any { it.id==body.getString("id") })return true
         return database.store(MeshPacket.signed(body,identity),System.currentTimeMillis())
     }
     private fun tick() {
         val now=System.currentTimeMillis()
+        database.prune(now)
         val packets=database.packets(now)
         synchronized(this) {
         for(r in database.requests()) {
@@ -80,7 +86,7 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
                 r.put("created",now).put("expires",now+policy.lifetimeMs); database.saveRequest(r)
             }
             val offers=packets.any { it.root==r.getString("id") && it.requester==identity.id && it.kind=="offer" }
-            val stage=policy.stage(now-r.getLong("created"),r.getInt("stage"),packets.size>450)
+            val stage=configuration.forCategory(r.getString("category")).stage(now-r.getLong("created"),r.getInt("stage"),packets.size>450)
             if(emit(r,"request",r.getString("text"),stage)) {
                 r.put("stage",stage).put("state",when { offers -> RequestState.OFFERED; peerCount==0 -> RequestState.DISCONNECTED; stage>0 -> RequestState.EXPANDING; else -> RequestState.SEARCHING }.name)
                 database.saveRequest(r)
@@ -118,8 +124,39 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
         require(!database.closed(request.root,request.requester,now) && eligible(request,currentPosition())) { "Request no longer eligible" }
         require(admission.allow("local-offer",now,6)) { "Please wait before offering again" }
         val body=JSONObject(request.body.toString()).put("id",UUID.nameUUIDFromBytes((identity.id+request.root+"offer").toByteArray()).toString())
-            .put("origin",identity.id).put("kind","offer").put("text","Volunteer offers assistance — identity is not an official credential")
+            .put("origin",identity.id).put("encryptionKey",privateMessages.publicKey).put("kind","offer").put("text","Volunteer offers assistance — identity is not an official credential")
+        credentials.own()?.let { body.put("credential",it) }
         check(database.store(MeshPacket.signed(body,identity),now)) { "Offer could not be stored" }; notify()
+    }
+    private fun receivePacket(packet:MeshPacket,now:Long):Boolean {
+        if(!database.store(packet,now))return false
+        if(packet.kind=="chat" && packet.body.getString("recipient")==identity.id) {
+            val context="meshdrop-private-v1:${packet.id}:${packet.origin}:${identity.id}"
+            val text=privateMessages.decrypt(packet.body.getString("text"),context)
+            database.conversation(JSONObject().put("id",packet.id).put("peer",packet.origin).put("text",text).put("at",now).put("direction","received").put("state","Decrypted on this device"))
+            val receipt=JSONObject(packet.body.toString()).put("id",UUID.nameUUIDFromBytes((packet.id+"receipt"+identity.id).toByteArray()).toString())
+                .put("kind","receipt").put("origin",identity.id).put("recipient",packet.origin).put("text",packet.id).put("encryptionKey",privateMessages.publicKey)
+            check(database.store(MeshPacket.signed(receipt,identity),now))
+        }
+        if(packet.kind=="receipt" && packet.body.getString("recipient")==identity.id) {
+            val row=database.conversations().firstOrNull { it.getString("id")==packet.body.getString("text") && it.getString("peer")==packet.origin && it.getString("direction")=="sent" }
+            if(row!=null)database.conversation(row.put("state","Recipient confirmed decryption"))
+        }
+        notify(); return true
+    }
+    @Synchronized fun sendPrivate(contactId:String,text:String) {
+        require(text.trim().length in 1..1000)
+        val now=System.currentTimeMillis()
+        require(admission.allow("local-chat",now,20)) { "Please wait before sending more messages" }
+        val contact=database.packets(now).firstOrNull { it.id==contactId && it.origin!=identity.id && it.body.has("encryptionKey") }?:error("Contact unavailable")
+        val id=UUID.randomUUID().toString()
+        val encrypted=privateMessages.encrypt(contact.body.getString("encryptionKey"),text.trim(),"meshdrop-private-v1:$id:${identity.id}:${contact.origin}")
+        val body=JSONObject(contact.body.toString()).put("id",id).put("origin",identity.id).put("kind","chat").put("recipient",contact.origin)
+            .put("text",encrypted).put("encryptionKey",privateMessages.publicKey)
+        val packet=MeshPacket.signed(body,identity)
+        check(database.store(packet,now)) { "Message could not be stored" }
+        database.conversation(JSONObject().put("id",id).put("peer",contact.origin).put("text",text.trim()).put("at",now).put("direction","sent").put("state","Queued; awaiting recipient confirmation"))
+        notify()
     }
     @Synchronized fun closeRequest(id:String,outcome:String,offerId:String?=null) {
         require(outcome in setOf("accepted","cancelled","resolved"))
@@ -134,5 +171,8 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
         r.put("state",target.name).put("closure",outcome); database.saveRequest(r)
         if(r.has("position"))emit(r,outcome,"Request $outcome",r.getInt("stage")); notify()
     }
-    override fun close() { worker.shutdownNow(); ble.close(); direct.close(); discovery.close(); transport.close(); /* SQLite closes with process; in-flight work may still finish. */ }
+    override fun close() {
+        worker.shutdownNow(); ble.close(); direct.close(); discovery.close(); transport.close()
+        Thread { if(worker.awaitTermination(10,TimeUnit.SECONDS))database.close() }.start()
+    }
 }

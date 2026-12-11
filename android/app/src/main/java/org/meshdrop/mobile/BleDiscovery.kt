@@ -12,7 +12,7 @@ import java.util.UUID
 
 /** BLE GATT negotiates a local TCP endpoint. BLE alone is not a message bearer. */
 @Suppress("MissingPermission", "DEPRECATION")
-class BleDiscovery(context:Context,private val endpoint:(InetSocketAddress)->Unit,private val status:(String)->Unit) : AutoCloseable {
+class BleDiscovery(private val context:Context,private val endpoint:(InetSocketAddress)->Unit,private val status:(String)->Unit) : AutoCloseable {
     private val manager=context.getSystemService(BluetoothManager::class.java)
     private val adapter=manager?.adapter
     private val handler=Handler(Looper.getMainLooper())

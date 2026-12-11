@@ -1,6 +1,17 @@
-# Standalone Android connectivity milestone
-This is a native Kotlin app, not a browser bridge or simulated peer. It uses Android NSD and local TCP connections to exchange fixed nonce probes. It intentionally cannot send actual SOS messages or private text. Probes are not authenticated or encrypted and are only for controlled connectivity testing.
-Open android/ in Android Studio with JDK 17, SDK 35 and Gradle 8.11.1; alternatively download the debug APK artifact from the Android connectivity build workflow after it passes. Install on two phones. Keep both apps visible, disable mobile data, and connect to the same isolated Wi-Fi router with no WAN connection. Verify both discover each other, then press Test connection and verify matching acknowledgements and received counts. No laptop or server is required at runtime. Some Wi-Fi networks isolate clients; discovery is not guaranteed on such networks. The app currently only runs networking in the foreground and uses no Wi-Fi Direct or BLE. Physical tests are pending.
-The desktop wire protocol is not compatible with this connectivity probe. Next gates: secure transport and durable signed messages, native Wi-Fi Direct/BLE discovery, GNSS and reviewed offline boundaries, adaptive geographic search and authenticated assistance, encrypted SQLite storage and background service, physical multi-hop and recovery tests. Do not use the connectivity APK in an emergency.
+# MeshDrop Android
 
-Windows interoperability: run `npm run mobile:test` from repository root, then use `list` and `test` in the terminal. This is a separate native-compatible probe endpoint, not the desktop libp2p backend. See docs/physical-test-matrix.md.
+Native assistance application; no Node server or React runtime on the phone. See [architecture and limitations](../docs/native-application.md) and [acceptance matrix](../docs/acceptance-matrix.md).
+
+Build with JDK 17, Gradle 8.11.1 and Android SDK 36:
+
+```sh
+gradle -p android :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+```
+
+APK: `app/build/outputs/apk/debug/app-debug.apk`. The GitHub workflow uploads the APK after tests and lint succeed. Debug signing is for testing, not app-store release signing.
+
+Grant precise GPS and nearby device permissions. Start communication explicitly. Start with two physical Android phones on the same isolated Wi-Fi network. The persistent foreground notification has a Stop action. Reopen and start the app after force-stop/device restart; the application does not promise unrestricted background execution.
+
+The native app uses signed public assistance, private HPKE messages between known device identities, SQLCipher storage, automatic local Wi-Fi discovery, Wi-Fi Direct integration and BLE endpoint negotiation. BLE does not independently carry application messages. Hardware-specific networking and positioning remain unverified until the physical matrix is executed.
+
+Full database encryption, migration and Keystore operations require Android device/emulator integration validation. A successful JVM test or APK build does not establish those runtime results.

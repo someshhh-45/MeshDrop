@@ -46,7 +46,7 @@ class WifiDirectTransport(private val context:Context, private val endpoint:(Ine
         if(started) {
             runCatching { context.unregisterReceiver(receiver) }
             manager?.clearLocalServices(channel,action); manager?.clearServiceRequests(channel,action); manager?.stopPeerDiscovery(channel,action)
-            manager?.removeGroup(channel,action); channel?.close()
+            manager?.removeGroup(channel,action); if(android.os.Build.VERSION.SDK_INT>=27)channel?.close()
         }; started=false
     }
 }

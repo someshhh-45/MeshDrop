@@ -1,37 +1,84 @@
-# Native assistance application
+# Native application architecture and operating limits
 
-This branch adds an Android application path, replacing the probe-only launcher. It is under development, not an accepted production release. See acceptance-matrix.md for release gates.
+MeshDrop now has a standalone Kotlin Android application and a Node/React desktop client speaking its public assistance protocol. This is an implemented development build, not an accepted production emergency system. See acceptance-matrix.md and validation.md for evidence and unresolved requirements.
 
-## Operation
+## Starting the applications
 
-Install the debug APK built by the Android workflow, open MeshDrop, grant precise location and nearby-device permissions, and select Start offline communication. The foreground notification permits stopping the service. Android restrictions still apply; a force-stopped app does not run or restart itself. After a device restart, open the app and start communication again. Existing encrypted local requests are recovered. Start requires explicit consent to sharing position with participating peers.
+Android: install the workflow debug APK, grant precise location/nearby-device permissions, and select Start offline communication. A foreground notification permits stopping communication. Force-stop and device restart require explicitly reopening and starting the app; unrestricted Android background execution is not promised.
 
-Use the same local Wi-Fi network initially. Internet access is unnecessary at runtime. Android NSD advertises `_meshdrop-app._tcp.` on TCP port 42420. Wi-Fi Direct DNS-SD discovers the same application capability, forms a group, and uses the same TCP protocol. Group-owner devices learn reachable clients from authenticated inbound exchanges. OEM compatibility, service discovery and simultaneous LAN/P2P support require physical testing.
+Desktop: run `npm ci`, `npm run native:desktop`, and `npm run dev`; open the Vite URL at `/native`. This protocol is separate from the retained legacy libp2p client and connectivity probe. A laptop browser may be unable to obtain location offline. In that case geographic communication fails closed.
 
-BLE advertises an application UUID and exposes a GATT characteristic with a seven-byte capability: version byte 1, IPv4 address (four bytes), unsigned big-endian TCP port (two bytes). The advertised address must be site-local. It negotiates a Wi-Fi endpoint only; it is not an independent BLE messaging transport. Bluetooth scanning is limited to ten seconds per minute, with bounded GATT connections and timeouts. A reachable Wi-Fi transport is still necessary.
+## Module responsibilities
 
-## Geography and endpoint policy
+| Responsibility | Implementation |
+|---|---|
+| Application/UI | MainActivity; NativeDesktop.tsx |
+| Foreground lifecycle | MeshService |
+| LAN discovery | LanDiscovery; network/native/discovery.ts |
+| Wi-Fi Direct | WifiDirectTransport |
+| BLE capability negotiation | BleDiscovery |
+| GPS and evidence | GnssLocation; Position |
+| Offline boundaries | BoundaryDatabase; network/geography.ts |
+| Routing/expansion | GeoPolicy, SearchPolicy, RoutingConfiguration; native desktop service |
+| Request lifecycle/retries | MeshEngine; native desktop service |
+| Identity and signatures | DeviceIdentity; network/native/protocol.ts |
+| Private encryption | PrivateMessages (Tink HPKE) |
+| Responder trust | ResponderCredentials; issue-responder.mjs |
+| Storage | MeshDatabase, DatabaseKey; network/native/store.ts |
+| Admission | AdmissionControl; network/rateLimiter.ts |
+| Framing and ACK | MeshTransport, MeshPacket; network/native/protocol.ts |
+| Monitoring | Native desktop observed contacts/events; retained legacy dashboard |
 
-The APK bundles the publisher's simplified India ADM1 GeoJSON snapshot with metadata, provenance and SHA-256 integrity checking. Source: geoBoundaries gbOpen, DataMeet India community. License: [CC BY 2.5 India](https://creativecommons.org/licenses/by/2.5/in/). Metadata identifies boundary year 2011; this is not evidence of current legal boundaries. No modifications to publisher geometry were made, only gzip compression. The snapshot URL, publisher boundary ID and full metadata are in `app/src/main/assets/boundaries.metadata.json`.
+Desktop orchestration still combines several responsibilities and needs further decomposition. None of these module names alone establishes a completed requirement.
 
-This pack provides state-level association, not district/local/country coverage. Dataset correctness and suitability must be reviewed before release. Simplification and source uncertainty are not included in GNSS accuracy; the resolver is not a certified geofence. Point-in-polygon handles holes and multipolygons, filters bounding boxes, and rejects uncertainty rectangles intersecting edges. Polar and antimeridian cases fail closed.
+## Native networking
 
-Requests use immutable originating evidence. Receiver positioning must be current, accurate and non-mock according to available Android indicators. Cached uncertainty grows by an engineering assumption of 2 m/s and expires within 60 seconds; this is not a physical guarantee. Signed reports authenticate the reporter, not physical coordinates. No ranging or trusted anchor is claimed.
+Android NSD advertises `_meshdrop-app._tcp.` on TCP 42420. Wi-Fi Direct DNS-SD discovers application services, forms a group, then uses the same TCP protocol. Clients learn the group owner endpoint; owners learn clients after authenticated inbound exchanges. OEM compatibility, group recovery and concurrent LAN/P2P behavior require physical tests.
 
-The SearchPolicy defaults (500/1000/2000/4000 m, 30-second expansion, 30-minute expiry, eight-hop safety cap, 16 acknowledged recipients per stored packet) are engineering choices, not emergency-response standards. Congestion pauses expansion. The last permitted radius stops expansion, not delivery retries to eligible peers inside that scope. Per-device bounds do not establish a global replication budget across a partitioned network. Administrative boundaries associate origins; default distance routing can cross state borders. A strict-region flag is understood by the receiver but is not a production deployment configuration yet.
+BLE advertises an app UUID. Its GATT characteristic contains version byte 1, IPv4 address (four bytes), and big-endian TCP port (two bytes). It negotiates a reachable Wi-Fi endpoint; BLE alone does not carry application messages. Scanning runs ten seconds per minute with bounded GATT connections and timeouts. LAN discovery is advisory until an authenticated exchange succeeds.
 
-## Lifecycle and persistence
+## Geography and routing policy
 
-Request creation with unavailable positioning is durably awaiting location. A valid fix and boundary association enqueue signed requests. Timed retries use exponential backoff, priority for closure, duplicate rejection, bounded workers and bounded admission. Offers do not automatically stop search. Explicit volunteer acceptance stops search but is visibly unverified; trusted responder acceptance is not implemented. Accepted assistance remains distinct from resolved assistance.
+Country, state and district publisher-simplified India datasets are bundled. See DATA-LICENSES.md and adjacent asset metadata for source, license, snapshot version and SHA-256. Source years differ and do not establish current legal boundaries. Local levels below district are not bundled.
 
-Cancellation, acceptance and resolution issue signed requester-owned closure records. Receiver persistence atomically stores a closure and its tombstone. Later request/offer packets are rejected. Closure delivery is delayed by partitions, geographic eligibility and expiry; already displayed information cannot be recalled. Local lifecycle updates and closure emission use durable reconciliation after restart.
+The active `routing-policy.json` selects ADM0/ADM1/ADM2, category radius stages, expansion interval, lifetime, hop safety cap, replication cap and strict-region behavior. The exact policy hash and dataset hash are checked before delivery. Deploy the same reviewed pack and policy to every device. `scripts/provision-native-boundaries.mjs` provisions publisher snapshots before offline operation.
 
-SQLite schema version 1 has packets, requests, closures and deliveries. Request and packet payloads use AES-256-GCM under an Android Keystore key with row-specific associated data. SQLite indexes, IDs, types and timings remain plaintext. This is **field encryption**, not SQLCipher/full-database encryption. No database key is hardcoded. Missing Keystore keys or corrupted payloads fail rather than resetting silently. Schema upgrades are rejected until a migration is implemented.
+Default radii are 500/1000/2000/4000 m, expansion every 30 seconds, expiry after 30 minutes, up to eight hops and 16 acknowledged outgoing copies per stored packet. These are configurable engineering assumptions, not emergency-response standards. Defaults are identical across categories pending deployment review. Congestion pauses expansion; the maximum stage stops further expansion while bounded in-scope retries continue. Local replication caps are not a global distributed budget.
 
-## Security and protocol
+GPS fixes include timestamp, accuracy and mock indicators. Cached uncertainty grows at an assumed 2 m/s and expires within 60 seconds. Signatures authenticate reporting devices, not physical coordinates. Trusted anchors, independent ranging and robust spoofing resistance are unimplemented. Polygon/MultiPolygon queries handle holes, bounding-box filtering and conservative edge intersection with the uncertainty rectangle. Polar/antimeridian cases fail closed. Source simplification error is not quantified, so this is not a certified geofence.
 
-Each device has an Android Keystore EC signing key. Device ID is SHA-256 of the X.509 public key. Frames are a four-byte big-endian length followed by UTF-8 JSON, limited to 16 KiB. The client sends a UUID challenge. The server signs a response binding that challenge, its current location, timestamp and a fresh reverse challenge. The sender signs its envelope bound to the reverse challenge. The receiver validates signature, expiry, origin, scope, quota and location, then returns a signed ACK only after durable storage.
+Administrative association does not exclude cross-border nearby recipients by default. A deployment can require strict region membership. Recipient and relay eligibility are currently the same geographic test; private packets remain ciphertext at relays, but outside-region protected transit is not implemented.
 
-SOS content is a **signed public announcement**, not E2E encrypted. An observer on the local link can read this native protocol. Do not send private personal information. Android private chat, authenticated recipient-key distribution and reviewed E2E session protocol remain blockers. Hop fields are relay metadata; malicious relays can alter them. Duplicate persistence, expiry and local quotas are additional controls, not complete Sybil protection.
+## Assistance lifecycle
 
-The Android protocol is versioned separately from the desktop libp2p protocol. Desktop-to-Android assistance interoperability is not yet implemented. Existing desktop/probe tooling remains available but must not be presented as proof of cross-platform SOS delivery.
+Creation without a reliable location is durably awaiting location. A fix and boundary association enqueue a signed request. Bounded retries use backoff, duplicate rejection and priority for closure packets. Offers do not automatically stop search. Explicit acceptance stops search; acceptance is distinct from actual resolution. Volunteers remain visibly unverified unless a provisioned credential verifies.
+
+Requester-signed acceptance/cancellation/resolution creates a persistent tombstone. Later matching requests/offers are suppressed. Closure and packet storage are transactional at the receiver. Local closure emission is reconciled after restart. Disconnected or geographically ineligible devices may not receive closure before expiry; previously received content cannot be recalled.
+
+## Identity, protocol and privacy
+
+Android signing keys are EC/P-256 keys in Android Keystore. Device ID is SHA-256 of X.509 public key bytes. Frames contain a four-byte big-endian length and UTF-8 JSON, bounded to 16 KiB. A UUID challenge elicits a signed timestamped location response and reverse challenge. The sender signs an exchange bound to that challenge. The receiver validates the immutable signed packet and geographic eligibility, stores it durably, then returns a signed ACK. Signature verification preserves exact signed JSON bytes across implementations.
+
+Public assistance announcements are signed but not link-encrypted in the native protocol. Local observers can read public content and routing metadata. Keep private personal information out of SOS announcements.
+
+Android private messages use Tink HPKE X25519/HKDF-SHA256/AES-256-GCM. Signed announcements/offers distribute recipient public keysets; the outer device signature supplies sender authentication. Users can compare full device fingerprints independently. Geographically eligible intermediate devices carry ciphertext. Recipient-signed receipts confirm decryption; a relay ACK only confirms storage. Conversations inherit the assistance scope and network expiry, while encrypted history remains for seven days. Automated key rotation/revocation and forward-secret ratcheting are not implemented. Desktop composition/decryption is not implemented, though desktop nodes can carry opaque private packets.
+
+Hop fields are mutable relay metadata; malicious devices can modify them. Duplicate persistence, expiry, local quotas and connection limits provide additional bounds but do not eliminate Sybil attacks. A full independent protocol/security review remains required.
+
+## Database and recovery
+
+Android uses SQLCipher 4.21.0 for `meshdrop-v2.db`, with a random passphrase wrapped by an Android Keystore AES key. Payloads additionally use row-bound AES-GCM. Tables include requests, packets, deliveries, closures, conversations and a legacy migration marker. Legacy field-encrypted SQLite data is copied transactionally, and old files are deleted after successful migration. Flash and external backups cannot promise secure erasure.
+
+Requests and conversations have seven-day retention; packets and tombstones expire with their scope. Active requests, messages and connection queues are bounded. Device/emulator migration, corruption and process-death tests remain outstanding. Do not infer runtime SQLCipher acceptance from JVM unit tests.
+
+Desktop uses SQLite with AEAD-encrypted payloads and a file-permission-protected key. IDs/timing metadata remain visible; this is weaker than Android SQLCipher/Keystore and does not protect against full-device compromise.
+
+## Responder enrollment
+
+`trusted-authorities.json` is empty by default. Deployment administrators must independently provision genuine issuer public keys, permitted roles and revocation evidence. Credential import verifies issuer signature, exact device ID, expiry, authorized role and revocation status. Evidence older than seven days fails verification. `scripts/issue-responder.mjs` requires an existing P-256 issuer private key; no authority key or government identity is fabricated.
+
+Operational enrollment, credential revocation distribution and actual trust roots are external prerequisites. The desktop currently labels offers unverified. No credential claim should be inferred solely from owning a cryptographic device identity.
+
+## Verification boundary
+
+Unit tests, a desktop-signed Android codec fixture, HPKE negative tests and loopback integration tests are software evidence. No physical GNSS, Wi-Fi Direct, BLE, multi-hop, database or battery acceptance has been performed. The system remains supplementary communication and must not be presented as a guaranteed replacement for official emergency services.

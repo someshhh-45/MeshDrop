@@ -2,7 +2,7 @@ package org.meshdrop.mobile
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.Base64
+import java.util.Base64
 import java.security.*
 import java.security.spec.X509EncodedKeySpec
 import javax.crypto.*
@@ -42,8 +42,8 @@ class DeviceIdentity {
         }
     }
     companion object {
-        fun encode(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
-        fun decode(text: String): ByteArray = Base64.decode(text, Base64.NO_WRAP)
+        fun encode(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
+        fun decode(text: String): ByteArray = Base64.getDecoder().decode(text)
         fun fingerprint(key: String): String = MessageDigest.getInstance("SHA-256").digest(decode(key)).joinToString("") { "%02x".format(it) }
         fun verify(key: String, signature: String, bytes: ByteArray): Boolean = runCatching {
             require(key.length <= 256 && signature.length <= 256)

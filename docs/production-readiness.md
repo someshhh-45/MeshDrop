@@ -1,3 +1,5 @@
+> Historical milestone note. For this branch, use [the current acceptance matrix](acceptance-matrix.md) and [native implementation notes](native-application.md). Statements below describe the earlier implementation.
+
 # Production readiness
 The current transport is a desktop Node.js LAN peer with a localhost browser bridge. Geographic expansion is an isolated lab feature, not GPS routing. Do not rely on it for emergencies.
 ## Current refactor

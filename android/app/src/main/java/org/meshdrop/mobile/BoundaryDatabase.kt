@@ -7,7 +7,7 @@ import java.security.MessageDigest
 import kotlin.math.*
 
 /** Offline polygons with bounding-box indexing and conservative uncertainty exclusion. */
-class BoundaryDatabase(context: Context) {
+class BoundaryDatabase(context: Context, level:String="ADM1") {
     private data class Point(val x: Double,val y: Double)
     private data class Zone(val id: String,val polygons: List<List<List<Point>>>,val minX:Double,val minY:Double,val maxX:Double,val maxY:Double)
     private var zones: List<Zone> = emptyList()
@@ -15,8 +15,10 @@ class BoundaryDatabase(context: Context) {
     var status: String = "Boundary dataset unavailable"; private set
     init {
         runCatching {
-            val bytes=java.util.zip.GZIPInputStream(context.assets.open("boundaries.geojson.gz")).use { it.readBytes() }
-            val meta=JSONObject(context.assets.open("boundaries.metadata.json").bufferedReader().use { it.readText() })
+            require(level in setOf("ADM0","ADM1","ADM2"))
+            val stem=if(level=="ADM1")"boundaries" else "boundaries-$level"
+            val bytes=java.util.zip.GZIPInputStream(context.assets.open("$stem.geojson.gz")).use { it.readBytes() }
+            val meta=JSONObject(context.assets.open("$stem.metadata.json").bufferedReader().use { it.readText() })
             val hash=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
             require(hash==meta.getString("sha256")) { "Boundary integrity check failed" }
             zones=parse(JSONObject(String(bytes,Charsets.UTF_8)))

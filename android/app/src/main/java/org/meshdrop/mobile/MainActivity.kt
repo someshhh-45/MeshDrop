@@ -28,7 +28,7 @@ class MainActivity : Activity() {
         outer.addView(TextView(this).apply { text="MeshDrop"; textSize=30f; setTextColor(Color.rgb(20,45,65)) })
         summary=TextView(this).apply { textSize=14f; setPadding(0,12,0,12) }; outer.addView(summary)
         val nav=LinearLayout(this)
-        for(name in listOf("Home","Nearby","Requests"))nav.addView(Button(this).apply { text=name; setOnClickListener { page=name; refresh() } },LinearLayout.LayoutParams(0,-2,1f))
+        for(name in listOf("Home","Nearby","Requests","Messages"))nav.addView(Button(this).apply { text=name; setOnClickListener { page=name; refresh() } },LinearLayout.LayoutParams(0,-2,1f))
         outer.addView(nav)
         val scroll=ScrollView(this); content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }; scroll.addView(content); outer.addView(scroll)
         setContentView(outer); refresh()
@@ -71,8 +71,15 @@ class MainActivity : Activity() {
                 val category=Spinner(this).apply { adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,listOf("Medical","Rescue","Supplies","Other")) }; content.addView(category)
                 val description=EditText(this).apply { hint="Briefly describe the help you need"; maxLines=5; filters=arrayOf(android.text.InputFilter.LengthFilter(1000)) }; content.addView(description)
                 button("Submit assistance request") { engine.request(category.selectedItem.toString(),description.text.toString()); page="Requests"; refresh() }
+                button("Import responder credential") {
+                    val input=EditText(this).apply { hint="Signed credential JSON"; filters=arrayOf(android.text.InputFilter.LengthFilter(8192)) }
+                    AlertDialog.Builder(this).setTitle("Responder enrollment").setView(input).setPositiveButton("Import") { _,_ ->
+                        runCatching { engine.credentials.enroll(input.text.toString()); Toast.makeText(this,"Credential verified",Toast.LENGTH_LONG).show() }
+                            .onFailure { Toast.makeText(this,it.message,Toast.LENGTH_LONG).show() }
+                    }.setNegativeButton("Cancel",null).show()
+                }
                 line("Requests wait locally when location or connectivity is unavailable. A peer acknowledgement confirms storage, not rescue.")
-                button("Stop offline communication") { stopService(Intent(this,MeshService::class.java)); service=null; refresh() }
+                button("Stop offline communication") { service?.stopCommunication(); refresh() }
             }
             "Nearby" -> {
                 val now=System.currentTimeMillis()
@@ -82,8 +89,21 @@ class MainActivity : Activity() {
                 for(r in requests) {
                     val distance=engine.currentPosition()?.let { " · approximately ${GeoPolicy.distance(r.position,it).toInt()} m" }?:""
                     line("${r.body.getString("category")}$distance\n${r.body.getString("text")}")
-                    button("Offer assistance as an unverified volunteer") { engine.offer(r.id); Toast.makeText(this,"Offer stored; awaiting delivery",Toast.LENGTH_LONG).show() }
+                    button(engine.credentials.verify(engine.credentials.own(),engine.identity.id)?.let { "Offer assistance · $it" }?:"Offer assistance as an unverified volunteer") { engine.offer(r.id); Toast.makeText(this,"Offer stored; awaiting delivery",Toast.LENGTH_LONG).show() }
                 }
+            }
+            "Messages" -> {
+                line("Private messages use HPKE encryption and signed device identities. Verify the device fingerprint with your contact; device identity is not responder certification.")
+                line("Your device fingerprint: ${engine.identity.id}")
+                val contacts=engine.database.packets(System.currentTimeMillis()).filter { it.origin!=engine.identity.id && it.body.has("encryptionKey") }.distinctBy { it.origin }
+                if(contacts.isEmpty())line("Contacts appear after an eligible assistance request or offer is received.")
+                for(contact in contacts)button("Message ${contact.origin.take(12)}…") {
+                    val input=EditText(this).apply { hint="Private message"; filters=arrayOf(android.text.InputFilter.LengthFilter(1000)) }
+                    AlertDialog.Builder(this).setTitle("Device ${contact.origin}").setView(input).setPositiveButton("Send") { _,_ ->
+                        runCatching { engine.sendPrivate(contact.id,input.text.toString()); refresh() }.onFailure { Toast.makeText(this,it.message,Toast.LENGTH_LONG).show() }
+                    }.setNegativeButton("Cancel",null).show()
+                }
+                for(m in engine.database.conversations().takeLast(100))line("${m.getString("direction")} · ${m.getString("peer").take(12)}…\n${m.getString("text")}\n${m.getString("state")}")
             }
             "Requests" -> {
                 val requests=engine.database.requests()
@@ -94,8 +114,8 @@ class MainActivity : Activity() {
                     val acknowledgements=packets.filter { it.kind=="request" }.flatMap { engine.database.delivered(it.id) }.toSet().size
                     line("${r.getString("category")} · ${state.name.lowercase().replace('_',' ')}\n${r.getString("text")}\n$acknowledgements peers acknowledged storage")
                     if(state !in Lifecycle.terminal && state!=RequestState.ACCEPTED) {
-                        for(offer in packets.filter { it.kind=="offer" })button("Accept volunteer ${offer.origin.take(8)}…") {
-                            AlertDialog.Builder(this).setTitle("Accept unverified volunteer?").setMessage("This participant has no verified responder credential. Accepting stops further search; it does not confirm that help has arrived.")
+                        for(offer in packets.filter { it.kind=="offer" })button("Accept ${engine.credentials.verify(offer.body.optJSONObject("credential"),offer.origin)?:"unverified volunteer"} ${offer.origin.take(8)}…") {
+                            AlertDialog.Builder(this).setTitle("Accept assistance?").setMessage((engine.credentials.verify(offer.body.optJSONObject("credential"),offer.origin)?.let { "Credential verified: $it. " }?:"This participant has no verified responder credential. ")+"Accepting stops further search; it does not confirm that help has arrived.")
                                 .setPositiveButton("Accept") { _,_ -> runCatching { engine.closeRequest(id,"accepted",offer.id); refresh() }.onFailure { Toast.makeText(this,it.message,Toast.LENGTH_LONG).show() } }.setNegativeButton("Keep searching",null).show()
                         }
                         button("Cancel request") { engine.closeRequest(id,"cancelled"); refresh() }

@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "expansionMs": 30000,
+  "lifetimeMs": 1800000,
+  "maxHops": 8,
+  "replication": 16,
+  "strictRegion": false,
+  "categories": {
+    "Medical": [
+      500,
+      1000,
+      2000,
+      4000
+    ],
+    "Rescue": [
+      500,
+      1000,
+      2000,
+      4000
+    ],
+    "Supplies": [
+      500,
+      1000,
+      2000,
+      4000
+    ],
+    "Other": [
+      500,
+      1000,
+      2000,
+      4000
+    ]
+  },
+  "boundaryLevel": "ADM1"
+}

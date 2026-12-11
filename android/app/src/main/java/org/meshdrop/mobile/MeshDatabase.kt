@@ -2,14 +2,46 @@ package org.meshdrop.mobile
 
 import android.content.ContentValues
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
+import net.zetetic.database.sqlcipher.SQLiteDatabase
+import net.zetetic.database.sqlcipher.SQLiteOpenHelper
 import org.json.JSONObject
 
-/** Authenticated encrypted payloads in SQLite; indexes and timing metadata remain visible. */
-class MeshDatabase(context: Context, private val identity: DeviceIdentity) : SQLiteOpenHelper(context,"meshdrop.db",null,1) {
+/** Full SQLCipher database encryption plus row-bound Keystore AEAD payloads. */
+class MeshDatabase(private val context: Context, private val identity: DeviceIdentity) : SQLiteOpenHelper(context,"meshdrop-v2.db",DatabaseKey.load(context,identity),null,1,0,null,null,true) {
+    init { migrateLegacy() }
+    private fun migrateLegacy() {
+        val legacy=context.getDatabasePath("meshdrop.db")
+        if(!legacy.exists())return
+        val db=writableDatabase
+        db.execSQL("CREATE TABLE IF NOT EXISTS migrations(name TEXT PRIMARY KEY)")
+        val migrated=db.rawQuery("SELECT 1 FROM migrations WHERE name='legacy-fields-v1'",null).use { it.moveToFirst() }
+        if(!migrated) {
+            android.database.sqlite.SQLiteDatabase.openDatabase(legacy.path,null,android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { old ->
+                db.beginTransaction()
+                try {
+                    for(table in listOf("requests","packets","closures","deliveries"))old.rawQuery("SELECT * FROM $table",null).use { c ->
+                        while(c.moveToNext()) {
+                            val values=ContentValues()
+                            for(i in 0 until c.columnCount)when(c.getType(i)) {
+                                android.database.Cursor.FIELD_TYPE_BLOB -> values.put(c.getColumnName(i),c.getBlob(i))
+                                android.database.Cursor.FIELD_TYPE_INTEGER -> values.put(c.getColumnName(i),c.getLong(i))
+                                android.database.Cursor.FIELD_TYPE_NULL -> values.putNull(c.getColumnName(i))
+                                else -> values.put(c.getColumnName(i),c.getString(i))
+                            }
+                            db.insertOrThrow(table,null,values)
+                        }
+                    }
+                    db.execSQL("INSERT INTO migrations(name) VALUES('legacy-fields-v1')")
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
+            }
+        }
+        // Filesystem deletion cannot guarantee erasure on flash storage or in external backups.
+        context.deleteDatabase("meshdrop.db")
+    }
     override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
     override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE conversations(id TEXT PRIMARY KEY, at INTEGER NOT NULL, payload BLOB NOT NULL)")
         db.execSQL("CREATE TABLE packets(id TEXT PRIMARY KEY, root TEXT NOT NULL, requester TEXT NOT NULL, kind TEXT NOT NULL, expires INTEGER NOT NULL, payload BLOB NOT NULL)")
         db.execSQL("CREATE INDEX pending_expiry ON packets(expires)")
         db.execSQL("CREATE TABLE requests(id TEXT PRIMARY KEY, payload BLOB NOT NULL)")
@@ -17,6 +49,26 @@ class MeshDatabase(context: Context, private val identity: DeviceIdentity) : SQL
         db.execSQL("CREATE TABLE deliveries(packet TEXT NOT NULL REFERENCES packets(id) ON DELETE CASCADE, peer TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(packet,peer))")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) { error("Unsupported schema migration $oldVersion to $newVersion") }
+    @Synchronized fun conversation(value:JSONObject) {
+        val id=value.getString("id")
+        val db=writableDatabase
+        db.delete("conversations","at<?",arrayOf((System.currentTimeMillis()-7*24*3600000L).toString()))
+        val count=db.rawQuery("SELECT COUNT(*) FROM conversations",null).use { it.moveToFirst(); it.getInt(0) }
+        check(count<2000 || conversations().any { it.getString("id")==id }) { "Conversation storage full" }
+        db.insertWithOnConflict("conversations",null,ContentValues().apply {
+            put("id",id); put("at",value.getLong("at")); put("payload",identity.encrypt(value.toString(),"conversation:$id"))
+        },SQLiteDatabase.CONFLICT_REPLACE).also { check(it != -1L) }
+    }
+    @Synchronized fun conversations():List<JSONObject> = readableDatabase.rawQuery("SELECT id,payload FROM conversations ORDER BY at",null).use { c ->
+        buildList { while(c.moveToNext())add(JSONObject(identity.decrypt(c.getBlob(1),"conversation:"+c.getString(0)))) }
+    }
+    @Synchronized fun prune(now:Long) {
+        val db=writableDatabase
+        db.delete("packets","expires<=?",arrayOf(now.toString()))
+        db.delete("closures","expires<=?",arrayOf(now.toString()))
+        db.delete("conversations","at<?",arrayOf((now-7*86400000L).toString()))
+        for(r in requests())if(r.getLong("expires")<now-7*86400000L)db.delete("requests","id=?",arrayOf(r.getString("id")))
+    }
     @Synchronized fun requests(): List<JSONObject> = readableDatabase.rawQuery("SELECT id,payload FROM requests",null).use { c ->
         buildList { while(c.moveToNext()) add(JSONObject(identity.decrypt(c.getBlob(1),"request:"+c.getString(0)))) }
     }

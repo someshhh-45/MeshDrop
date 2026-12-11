@@ -1,0 +1,39 @@
+// Controlled loopback test with synthetic fixes. NOT physical-device validation.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createServer,createConnection} from 'node:net';
+import {generateKeyPairSync,randomUUID} from 'node:crypto';
+import {WebSocket} from 'ws';
+import {Frames,signed,verifyResponse,packet,decode,fingerprint,type Body} from './protocol';
+async function freePort(){const s=createServer();await new Promise<void>(r=>s.listen(0,'127.0.0.1',r));const address=s.address();assert.ok(address&&typeof address!=='string');await new Promise<void>(r=>s.close(()=>r()));return address.port;}
+test('native desktop persistence, geographic rejection and signed closure over TCP',{timeout:30000},async()=>{
+ const data=mkdtempSync(join(tmpdir(),'meshdrop-desktop-'));const tcp=await freePort(),bridge=await freePort();
+ const child=spawn(process.execPath,['--import','tsx','network/native/desktop.ts'],{env:{...process.env,MESH_NATIVE_DATA:data,MESH_NATIVE_PORT:String(tcp),MESH_NATIVE_BRIDGE:String(bridge)},stdio:['ignore','pipe','pipe']});
+ let output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);
+ let ws:WebSocket|undefined;
+ try{
+  await new Promise<void>((resolve,reject)=>{const limit=setTimeout(()=>reject(Error(output)),10000);child.stdout.on('data',()=>{if(output.includes('service ready')){clearTimeout(limit);resolve();}});child.on('exit',code=>{clearTimeout(limit);reject(Error('Startup '+code+output));});});
+  ws=new WebSocket(`ws://127.0.0.1:${bridge}`,{origin:'http://localhost:5173'});
+  let state:{messages:Body[];requests:{id:string}[]}|undefined;
+  ws.on('message',raw=>{const v=JSON.parse(raw.toString());if(v.type==='native-state')state=v;});
+  await new Promise<void>((r,j)=>{ws!.once('open',r);ws!.once('error',j);});
+  ws.send(JSON.stringify({type:'location',fix:{latitude:12.9716,longitude:77.5946,accuracy:5,timestamp:Date.now()}}));
+  ws.send(JSON.stringify({type:'request',category:'Other',text:'Synthetic integration fixture only'}));
+  const waitFor=async(check:()=>boolean)=>{const start=Date.now();while(!check()){if(Date.now()-start>10000)throw Error('Timed out '+output);await new Promise(r=>setTimeout(r,50));}};
+  await waitFor(()=>!!state?.messages.some(m=>m.kind==='request'));
+  const request=state!.messages.find(m=>m.kind==='request')!;
+  const keys=generateKeyPairSync('ec',{namedCurve:'prime256v1'});const pub=keys.publicKey.export({type:'spki',format:'der'}).toString('base64');const origin=fingerprint(pub);
+  async function exchange(body:Body){const socket=createConnection({host:'127.0.0.1',port:tcp});socket.setTimeout(3000,()=>socket.destroy());const frames=new Frames(socket);try{const nonce=randomUUID();frames.write({nonce});const report=verifyResponse(await frames.read(),nonce,'location');frames.write(signed({type:'send',nonce:report.data.challenge,time:Date.now(),packet:packet(body,keys.privateKey,pub)},keys.privateKey,pub));const response=verifyResponse(await frames.read(),nonce,'ack');return response.data.accepted;}finally{socket.destroy();}}
+  const offer={...request,id:randomUUID(),origin,kind:'offer' as const,text:'Test offer'};
+  assert.equal(await exchange(offer),true);
+  assert.equal(await exchange({...offer,id:randomUUID(),position:[0,0,5,request.created]}),false);
+  ws.send(JSON.stringify({type:'close',id:request.root,outcome:'cancelled'}));
+  await waitFor(()=>!!state?.messages.some(m=>m.kind==='cancelled'));
+  assert.equal(await exchange({...offer,id:randomUUID()}),false);
+  assert.ok(decode(packet(offer,keys.privateKey,pub)));
+ }finally{ws?.close();child.kill('SIGTERM');await new Promise<void>(r=>{if(child.exitCode!==null)r();else child.once('exit',()=>r());});rmSync(data,{recursive:true,force:true});}
+});

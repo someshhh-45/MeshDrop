@@ -1,3 +1,5 @@
+> Historical milestone note. For this branch, use [the current acceptance matrix](acceptance-matrix.md) and [native implementation notes](native-application.md). Statements below describe the earlier implementation.
+
 # MeshDrop production acceptance criteria
 This is a real application target, not a claim of production readiness.
 | Requirement | Status |

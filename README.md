@@ -2,11 +2,11 @@
 
 Offline disaster-communication application under development. **Not production-ready and not a replacement for emergency services.**
 
-This branch adds a native Android assistance workflow using GPS, bundled offline state boundaries, persistent requests, signed public messages, local Wi-Fi, Wi-Fi Direct integration and BLE endpoint negotiation. Private E2E conversations, responder credentials and Android/desktop SOS interoperability remain unfinished. Physical-device validation has not been performed.
+This branch adds a native Android assistance workflow using GPS, bundled offline state boundaries, persistent requests, signed public messages, local Wi-Fi, Wi-Fi Direct integration and BLE endpoint negotiation. Android HPKE private messages, SQLCipher storage, responder credential verification and a native-compatible desktop assistance client are included. Deployment trust enrollment, hardware validation and the remaining acceptance gates are unfinished. Physical-device validation has not been performed.
 
 ## Android
 
-Open `android/` in Android Studio with JDK 17 and Android SDK 35, or run:
+Open `android/` in Android Studio with JDK 17 and Android SDK 36, or run:
 
 ```sh
 gradle -p android :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
@@ -16,7 +16,20 @@ The Android GitHub Actions workflow uploads `meshdrop-native-debug` when its bui
 
 Read [native architecture, protocol and storage](docs/native-application.md), [acceptance matrix](docs/acceptance-matrix.md), [validation evidence](docs/validation.md), and [physical testing](docs/physical-test-matrix.md).
 
-## Desktop and laboratory
+## Native-compatible desktop
+
+```sh
+npm ci
+npm run native:desktop
+# In another terminal:
+npm run dev
+```
+
+Open the Vite URL with `/native`. This client exchanges signed assistance requests, offers and closure records with the Android protocol. Browser location is required and may be unavailable offline. It does not invent GPS. Private message composition currently runs on Android only.
+
+Read [data licenses](docs/DATA-LICENSES.md). Country, state and district snapshots are bundled; deployment must review their age and accuracy.
+
+## Legacy desktop and laboratory
 
 ```sh
 npm ci

@@ -18,7 +18,7 @@ class MeshService : Service() {
     fun unsubscribe(listener:()->Unit) { listeners.remove(listener) }
     override fun onBind(intent:Intent):IBinder=binder
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
-        if(intent?.action=="STOP") { stopSelf(); return START_NOT_STICKY }
+        if(intent?.action=="STOP") { stopCommunication(); return START_NOT_STICKY }
         val manager=getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("mesh", "Offline communication",NotificationManager.IMPORTANCE_LOW))
         val open=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE)
@@ -27,7 +27,8 @@ class MeshService : Service() {
             .setContentText("Discovering local devices and sharing location with participating peers")
             .setSmallIcon(android.R.drawable.stat_notify_chat).setContentIntent(open).setOngoing(true)
             .addAction(Notification.Action.Builder(null,"Stop",stop).build()).build())
-        if(engine==null && !initializing) {
+        if(engine==null && (!initializing || stopping)) {
+            stopping=false
             initializing=true
             startup.execute {
                 try {
@@ -44,5 +45,9 @@ class MeshService : Service() {
         }
         return START_NOT_STICKY
     }
-    override fun onDestroy() { stopping=true; startup.shutdownNow(); gnss?.stop(); engine?.close(); engine=null; listeners.clear(); super.onDestroy() }
+    fun stopCommunication() {
+        stopping=true; gnss?.stop(); gnss=null; engine?.close(); engine=null
+        stopForeground(STOP_FOREGROUND_REMOVE); listeners.forEach { it() }; stopSelf()
+    }
+    override fun onDestroy() { startup.shutdownNow(); stopCommunication(); listeners.clear(); super.onDestroy() }
 }

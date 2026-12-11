@@ -1,3 +1,4 @@
+import NativeDesktop from "./NativeDesktop";
 
 import { useEffect, useState } from "react";
 import {
@@ -29,7 +30,7 @@ function statusLabel(status: NetworkStatus) {
 }
 
 export default function App() {
-  return window.location.pathname === "/admin" ? <Admin /> : <PeerView />;
+  return window.location.pathname === "/native" ? <NativeDesktop /> : window.location.pathname === "/admin" ? <Admin /> : <PeerView />;
 }
 
 function PeerView() {
@@ -39,7 +40,7 @@ function PeerView() {
   const [locationStatus,setLocationStatus]=useState("Location disabled");
   const [search,setSearch]=useState<{root:string;stage:number;paused:boolean}|null>(null);
   useEffect(()=>{const loc=(e:Event)=>setLocationStatus(String((e as CustomEvent).detail.reason));const geo=(e:Event)=>setSearch((e as CustomEvent).detail);window.addEventListener("meshdrop-location-status",loc);window.addEventListener("meshdrop-geo-search",geo);return()=>{window.removeEventListener("meshdrop-location-status",loc);window.removeEventListener("meshdrop-geo-search",geo);};},[]);
-  useEffect(()=>{if(!locationEnabled)return;if(!navigator.geolocation){setLocationStatus("Geolocation unsupported");return;}const id=navigator.geolocation.watchPosition(p=>{if(!bridgeCommand({type:"location-update",fix:{latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy,timestamp:p.timestamp}}))setLocationStatus("Bridge offline");},e=>{setLocationStatus(e.message);if(e.code===1)bridgeCommand({type:"location-clear"});},{enableHighAccuracy:true,maximumAge:10000,timeout:20000});return()=>{navigator.geolocation.clearWatch(id);bridgeCommand({type:"location-clear"});};},[locationEnabled]);
+  useEffect(()=>{if(!locationEnabled)return;if(!navigator.geolocation)return;const id=navigator.geolocation.watchPosition(p=>{if(!bridgeCommand({type:"location-update",fix:{latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy,timestamp:p.timestamp}}))setLocationStatus("Bridge offline");},e=>{setLocationStatus(e.message);if(e.code===1)bridgeCommand({type:"location-clear"});},{enableHighAccuracy:true,maximumAge:10000,timeout:20000});return()=>{navigator.geolocation.clearWatch(id);bridgeCommand({type:"location-clear"});};},[locationEnabled]);
   const visible=messages.filter(m=>(m.group??"general")==="general");
   const [admission,setAdmission]=useState<AdmissionStatus[]>([]);
   useEffect(()=>subscribeToAdmission(setAdmission),[]);
