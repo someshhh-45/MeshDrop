@@ -63,7 +63,7 @@ function PeerView() {
     };
   }, []);
 
-  function sendMessage(emergency = false) {
+  function sendMessage(priority: "normal" | "important" | "sos" = "normal") {
     setRejection("");
     const text = draft.trim();
 
@@ -71,8 +71,9 @@ function PeerView() {
 
     publishLocalMessage(
       DEVICE_NAME,
-      emergency ? `🚨 EMERGENCY: ${text}` : text,
+      text,
       maxHops,
+      priority,
     );
 
     setDraft("");
@@ -168,12 +169,13 @@ function PeerView() {
               </div>
             ) : (
               messages.map((message) => {
-                const emergency = message.text.startsWith("🚨");
+                const emergency = message.priority === "sos";
 
                 return (
                   <article className="message" key={message.id}>
                     <div className="message-meta">
                       <strong>{message.sender}</strong>
+                      <span>{(message.priority ?? "normal").toUpperCase()}</span>
                       <time>
                         {new Date(
                           message.timestamp
@@ -216,13 +218,14 @@ function PeerView() {
               Send ↗
             </button>
 
+            <button className="send-button" type="button" onClick={() => sendMessage("important")}>Important</button>
             <button
               className="emergency-button"
               type="button"
-              onClick={() => sendMessage(true)}
+              onClick={() => sendMessage("sos")}
               title="Send an emergency test message"
             >
-              🚨 Alert
+              🚨 SOS
             </button>
           </form>
 

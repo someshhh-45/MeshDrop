@@ -18,7 +18,7 @@ const labMode = process.env.MESH_LAB === "1";
 const labPort = Number(process.env.MESH_BRIDGE_PORT ?? 8787);
 if (labMode && ![8787,8788,8789,8790].includes(labPort)) throw new Error("Lab bridge must be 8787–8790");
 const protocol = "/meshdrop/chat/1.0.0";
-const relayProtocol = "/meshdrop/bounded/3.0.0";
+const relayProtocol = "/meshdrop/bounded/4.0.0";
 const traceTopic = "meshdrop/trace/1.0.0";
 
 const encoder = new TextEncoder();
@@ -68,8 +68,11 @@ const wss = new WebSocketServer({
 });
 
 
-type ChatMessage = { id: string; sender: string; text: string; timestamp: number; maxHops?: number };
-type Envelope = ChatMessage & { origin: string; hop: number; maxHops: number; expiresAt: number; publicKey?: string; signature?: string };
+type Priority = "normal" | "important" | "sos";
+const policy = { normal: { burst: 10, refill: 10, remote: 20, storage: 350, rank: 0 }, important: { burst: 5, refill: 5, remote: 10, storage: 100, rank: 1 }, sos: { burst: 3, refill: 3, remote: 6, storage: 50, rank: 2 } } as const;
+function isPriority(value: unknown): value is Priority { return value === "normal" || value === "important" || value === "sos"; }
+type ChatMessage = { id: string; sender: string; text: string; timestamp: number; maxHops?: number; priority?: Priority };
+type Envelope = ChatMessage & { origin: string; hop: number; maxHops: number; expiresAt: number; priority: Priority; publicKey?: string; signature?: string };
 const history = new Map<string, ChatMessage>();
 function deliverToBrowsers(message: ChatMessage) {
   if (history.has(message.id)) return;
@@ -90,7 +93,7 @@ const topology = new Map<string, { id: string; neighbors: string[]; observedAt: 
 type Trace = { id: string; origin: string; observer: string; kind: string; timestamp: number; from?: string; hop?: number; maxHops?: number };
 const activity: Trace[] = [];
 const self = peer.peerId.toString();
-const security = { verified: 0, invalid: 0, duplicates: 0, rateLimited: 0, capacityRejected: 0 };
+const security = { verified: 0, invalid: 0, duplicates: 0, rateLimited: 0, capacityRejected: 0, priorityRejected: { normal: 0, important: 0, sos: 0 } };
 const buckets = new Map<string, { tokens: number; time: number }>();
 function allow(key: string, capacity: number, perMinute: number) {
   const now = Date.now();
@@ -100,12 +103,12 @@ function allow(key: string, capacity: number, perMinute: number) {
   }
   const old = buckets.get(key);
   const tokens = old ? Math.min(capacity, old.tokens+(now-old.time)*perMinute/60000) : capacity;
-  buckets.set(key,{tokens: Math.max(0,tokens-1),time:now});
+  buckets.set(key,{tokens: tokens>=1 ? tokens-1 : tokens,time:now});
   if (tokens<1) { security.rateLimited++; return false; }
   return true;
 }
 function signedBytes(m: Envelope) {
-  return encoder.encode(JSON.stringify(["meshdrop-v3",m.id,m.origin,m.sender,m.text,m.timestamp,m.expiresAt,m.maxHops]));
+  return encoder.encode(JSON.stringify(["meshdrop-v4",m.id,m.origin,m.sender,m.text,m.timestamp,m.expiresAt,m.maxHops,m.priority]));
 }
 async function signEnvelope(m: Envelope) {
   m.publicKey = Buffer.from(publicKeyToProtobuf(identity.publicKey)).toString("base64");
@@ -158,7 +161,7 @@ pubsub.subscribe(traceTopic);
 
 type Stored = { message: Envelope; previous?: string; sent: string[]; ackVersion?: number };
 const store = new Map<string, Stored>();
-const file = join(directory, "signed-messages.json");
+const file = join(directory, "priority-messages.json");
 const keyOf = (m: Envelope) => m.origin + ":" + m.id;
 let expiredCount = 0;
 function persist() {
@@ -189,7 +192,7 @@ try {
 }
 function dtnStats() {
   const rows = [...store.values()];
-  return { stored: rows.length, relayable: rows.filter(r=>r.message.hop<r.message.maxHops && r.message.expiresAt>Date.now()).length, sentLinks: rows.reduce((n,r)=>n+r.sent.length,0), pendingLinks: rows.reduce((n,r)=>n+(r.message.hop<r.message.maxHops ? peer.getPeers().filter(p=>p.toString()!==r.previous && p.toString()!==r.message.origin && !r.sent.includes(p.toString())).length : 0),0), expired: expiredCount };
+  return { priorityStored: { normal: rows.filter(r=>r.message.priority==="normal").length, important: rows.filter(r=>r.message.priority==="important").length, sos: rows.filter(r=>r.message.priority==="sos").length }, stored: rows.length, relayable: rows.filter(r=>r.message.hop<r.message.maxHops && r.message.expiresAt>Date.now()).length, sentLinks: rows.reduce((n,r)=>n+r.sent.length,0), pendingLinks: rows.reduce((n,r)=>n+(r.message.hop<r.message.maxHops ? peer.getPeers().filter(p=>p.toString()!==r.previous && p.toString()!==r.message.origin && !r.sent.includes(p.toString())).length : 0),0), expired: expiredCount };
 }
 const inFlight = new Set<string>();
 let flushing = false;
@@ -198,14 +201,14 @@ async function flush() {
   flushing = true;
   try {
     prune();
-    for (const row of store.values()) await forward(row.message, row.previous);
+    for (const row of [...store.values()].sort((a,b)=>policy[b.message.priority].rank-policy[a.message.priority].rank || a.message.timestamp-b.message.timestamp)) await forward(row.message, row.previous);
     broadcastMonitor();
   } catch (error) { console.error("DTN flush:", error); }
   finally { flushing = false; }
 }
 const dtnTimer = setInterval(() => void flush(), 5000);
 function validEnvelope(v: any): v is Envelope {
-  return v && typeof v.id === "string" && v.id.length <= 128 &&
+  return v && isPriority(v.priority) && typeof v.id === "string" && v.id.length <= 128 &&
     typeof v.origin === "string" && v.origin.length <= 128 &&
     typeof v.sender === "string" && v.sender.length <= 128 &&
     typeof v.text === "string" && v.text.length > 0 && v.text.length <= 4096 &&
@@ -268,8 +271,9 @@ async function accept(message: Envelope, previous?: string) {
     if (store.get(key)!.message.signature !== message.signature) { security.invalid++; return false; }
     security.duplicates++; return true;
   }
-  if (!allow("origin:"+message.origin,20,20)) return false;
-  if (store.size >= 500) { security.capacityRejected++; return false; }
+  const limits = policy[message.priority];
+  if (!allow("origin:"+message.origin+":"+message.priority,limits.remote,limits.remote)) { security.priorityRejected[message.priority]++; return false; }
+  if (store.size >= 500 || [...store.values()].filter(r=>r.message.priority===message.priority).length >= limits.storage) { security.capacityRejected++; security.priorityRejected[message.priority]++; return false; }
   store.set(key, { message, previous, sent: [], ackVersion: 3 });
   try { persist(); } catch (error) { store.delete(key); console.error("DTN storage failed:",error); return false; }
   security.verified++;
@@ -291,12 +295,14 @@ await peer.handle(relayProtocol, async (stream, connection) => {
     const end = buffer.indexOf("\n");
     if (end < 0) return;
     handled = true;
-    if (!allow("link:"+previous,120,120)) { void stream.close().catch(()=>{}); return; }
+    if (!allow("link-total:"+previous,180,180)) { void stream.close().catch(()=>{}); return; }
     const frame = buffer.slice(0, end);
     buffer = "";
     try {
       const value = JSON.parse(frame);
       if (validEnvelope(value) && value.hop >= 1 && value.origin !== self && (value.hop !== 1 || value.origin === previous)) {
+        const cap = value.priority==="sos" ? 30 : value.priority==="important" ? 40 : 110;
+        if (!allow("link:"+previous+":"+value.priority,cap,cap)) { security.priorityRejected[value.priority]++; void stream.close().catch(()=>{}); return; }
         void accept(value, previous).then(ok => { if (ok) stream.send(encoder.encode(JSON.stringify({ type: "ack", id: value.id, origin: value.origin, hop: value.hop }) + "\n")); }).catch(error => console.warn("ACK failed:", error));
       } else security.invalid++;
     } catch { security.invalid++; }
@@ -372,8 +378,11 @@ socket.on("message", async (raw) => {
       return;
     }
 
-    if (!allow("local",10,10)) { socket.send(JSON.stringify({type:"publish-rejected",id:payload.message.id,reason:"Local rate limit exceeded"})); broadcastMonitor(); return; }
     const incoming = payload.message;
+    const priority: Priority = incoming.priority === undefined ? "normal" : incoming.priority;
+    if (!isPriority(priority)) { security.invalid++; return; }
+    const limits = policy[priority];
+    if (!allow("local:"+priority,limits.burst,limits.refill)) { security.priorityRejected[priority]++; socket.send(JSON.stringify({type:"publish-rejected",id:incoming.id,reason:priority.toUpperCase()+" rate limit exceeded"})); broadcastMonitor(); return; }
 
     const message = {
       id: incoming.id ?? randomUUID(),
@@ -391,7 +400,7 @@ socket.on("message", async (raw) => {
     }
 
     const maxHops = incoming.maxHops ?? 3;
-    const envelope: Envelope = { ...message, sender: String(message.sender).slice(0,128), origin: self, hop: 0, maxHops, expiresAt: Date.now() + 30 * 60000 };
+    const envelope: Envelope = { ...message, sender: String(message.sender).slice(0,128), origin: self, hop: 0, maxHops, priority, expiresAt: Date.now() + 30 * 60000 };
     if (!validEnvelope(envelope)) { security.invalid++; return; }
     await signEnvelope(envelope);
     if (!(await accept(envelope))) socket.send(JSON.stringify({type:"publish-rejected",id:envelope.id,reason:"Message rejected by storage or security policy"}));
