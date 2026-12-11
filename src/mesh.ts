@@ -26,7 +26,7 @@ const seenMessageIds = new Set<string>();
 const receivedMessages = new Map<string, MeshMessage>();
 const requestedPort = new URLSearchParams(window.location.search).get("bridge") ?? "8787";
 export const bridgePort = /^\d{4,5}$/.test(requestedPort) && Number(requestedPort) >= 1024 && Number(requestedPort) <= 65535 ? requestedPort : "8787";
-export type MonitorSnapshot = { dtn?: { stored: number; relayable: number; sentLinks: number; expired: number }; nodes: { id: string; neighbors: string[]; observedAt: number }[]; activity: { id: string; origin: string; observer: string; kind: string; timestamp: number; from?: string; hop?: number; maxHops?: number }[] };
+export type MonitorSnapshot = { dtn?: { stored: number; relayable: number; sentLinks: number; pendingLinks?: number; expired: number }; nodes: { id: string; neighbors: string[]; observedAt: number }[]; activity: { id: string; origin: string; observer: string; kind: string; timestamp: number; from?: string; hop?: number; maxHops?: number }[] };
 let monitor: MonitorSnapshot = { nodes: [], activity: [] };
 const monitorListeners = new Set<(value: MonitorSnapshot) => void>();
 export function subscribeToMonitor(listener: (value: MonitorSnapshot) => void) {

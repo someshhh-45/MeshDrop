@@ -1,5 +1,6 @@
 
 import { createLibp2p } from "libp2p";
+import { generateKeyPair, privateKeyFromProtobuf, privateKeyToProtobuf } from "@libp2p/crypto/keys";
 import { mdns } from "@libp2p/mdns";
 import { gossipsub } from "@libp2p/gossipsub";
 import { WebSocketServer, WebSocket } from "ws";
@@ -17,13 +18,26 @@ const labMode = process.env.MESH_LAB === "1";
 const labPort = Number(process.env.MESH_BRIDGE_PORT ?? 8787);
 if (labMode && ![8787,8788,8789,8790].includes(labPort)) throw new Error("Lab bridge must be 8787–8790");
 const protocol = "/meshdrop/chat/1.0.0";
-const relayProtocol = "/meshdrop/bounded/1.0.0";
+const relayProtocol = "/meshdrop/bounded/2.0.0";
 const traceTopic = "meshdrop/trace/1.0.0";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+const directory = join(".meshdrop", labMode ? "lab" : "peer", String(labPort));
+mkdirSync(directory, { recursive: true, mode: 0o700 });
+const keyFile = join(directory, "identity.key");
+async function loadIdentity() {
+  try { return privateKeyFromProtobuf(readFileSync(keyFile)); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const key = await generateKeyPair("Ed25519");
+    try { writeFileSync(keyFile, privateKeyToProtobuf(key), { mode: 0o600, flag: "wx" }); return key; }
+    catch (err) { if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err; return privateKeyFromProtobuf(readFileSync(keyFile)); }
+  }
+}
 const peer = await createLibp2p({
+  privateKey: await loadIdentity(),
   addresses: {
     listen: [labMode ? `/ip4/127.0.0.1/tcp/${labPort+1000}` : (process.env.MESH_LISTEN_ADDRESS ?? "/ip4/0.0.0.0/tcp/0")],
   },
@@ -98,10 +112,8 @@ function observe(id: string, origin: string, kind: string, from?: string, hop?: 
 }
 pubsub.subscribe(traceTopic);
 
-type Stored = { message: Envelope; previous?: string; sent: string[] };
+type Stored = { message: Envelope; previous?: string; sent: string[]; ackVersion?: number };
 const store = new Map<string, Stored>();
-const directory = join(".meshdrop", labMode ? "lab" : "peer", String(bridgePort));
-mkdirSync(directory, { recursive: true, mode: 0o700 });
 const file = join(directory, "messages.json");
 const keyOf = (m: Envelope) => m.origin + ":" + m.id;
 let expiredCount = 0;
@@ -121,9 +133,8 @@ try {
   if (!Array.isArray(rows)) throw new Error("Invalid message store");
   for (const row of rows.slice(0,500)) {
     if (validEnvelope(row.message) && Array.isArray(row.sent) && row.sent.every((s: unknown) => typeof s === "string")) {
-      // Locally originated messages are rebound to the new identity on restart.
-      // Previously received messages retain their original identity.
-      if (row.message.hop === 0) row.message.origin = self;
+      if (row.message.hop === 0 && row.message.origin !== self) row.message.origin = self;
+      if (row.ackVersion !== 2) { row.sent = []; row.ackVersion = 2; }
       store.set(keyOf(row.message), row);
       deliverToBrowsers(row.message);
     }
@@ -133,7 +144,7 @@ try {
 }
 function dtnStats() {
   const rows = [...store.values()];
-  return { stored: rows.length, relayable: rows.filter(r=>r.message.hop<r.message.maxHops && r.message.expiresAt>Date.now()).length, sentLinks: rows.reduce((n,r)=>n+r.sent.length,0), expired: expiredCount };
+  return { stored: rows.length, relayable: rows.filter(r=>r.message.hop<r.message.maxHops && r.message.expiresAt>Date.now()).length, sentLinks: rows.reduce((n,r)=>n+r.sent.length,0), pendingLinks: rows.reduce((n,r)=>n+(r.message.hop<r.message.maxHops ? peer.getPeers().filter(p=>p.toString()!==r.previous && p.toString()!==r.message.origin && !r.sent.includes(p.toString())).length : 0),0), expired: expiredCount };
 }
 const inFlight = new Set<string>();
 let flushing = false;
@@ -171,25 +182,51 @@ async function forward(message: Envelope, previous?: string) {
     try {
       if (message.expiresAt <= Date.now() || !peer.getPeers().some(p=>p.toString()===id)) return;
       const stream = await peer.dialProtocol(target, relayProtocol, { signal: AbortSignal.timeout(5000) });
-      stream.send(encoder.encode(JSON.stringify(next) + "\n"));
-      await stream.close();
+      let buffer = "";
+      const ack = new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => finish(new Error("ACK timeout")), 5000);
+        const finish = (error?: Error) => {
+          clearTimeout(timer);
+          stream.removeEventListener("message", onMessage);
+          stream.removeEventListener("close", onClose);
+          error ? reject(error) : resolve();
+        };
+        const onClose = () => finish(new Error("Stream closed before ACK"));
+        const onMessage = (event: any) => {
+          buffer += new TextDecoder().decode(event.data.subarray());
+          if (buffer.length > 4096) { finish(new Error("Invalid ACK")); return; }
+          if (!buffer.includes("\n")) return;
+          try {
+            const value = JSON.parse(buffer.split("\n")[0]);
+            if (value.type !== "ack" || value.id !== next.id || value.origin !== next.origin || value.hop !== next.hop) throw new Error("Invalid ACK");
+            finish();
+          } catch { finish(new Error("Invalid ACK")); }
+        };
+        stream.addEventListener("message", onMessage);
+        stream.addEventListener("close", onClose);
+      });
+      try { stream.send(encoder.encode(JSON.stringify(next) + "\n")); await ack; }
+      finally { await stream.close().catch(() => {}); }
       row.sent.push(id);
       try { persist(); } catch (error) { row.sent.pop(); throw error; }
+      observe(message.id, message.origin, "acknowledged", id, next.hop, next.maxHops);
     } catch { observe(message.id, message.origin, "send-failed", id, next.hop, next.maxHops); }
     finally { inFlight.delete(flight); }
   }));
 }
 async function accept(message: Envelope, previous?: string) {
-  if (!validEnvelope(message)) return;
+  if (!validEnvelope(message)) return false;
   prune();
   const key = keyOf(message);
-  if (store.has(key) || store.size >= 500) return;
-  store.set(key, { message, previous, sent: [] });
-  try { persist(); } catch (error) { store.delete(key); console.error("DTN storage failed:",error); return; }
+  if (store.has(key)) return true;
+  if (store.size >= 500) return false;
+  store.set(key, { message, previous, sent: [], ackVersion: 2 });
+  try { persist(); } catch (error) { store.delete(key); console.error("DTN storage failed:",error); return false; }
   deliverToBrowsers(message);
   observe(message.id, message.origin, previous ? "received" : "published", previous, message.hop, message.maxHops);
   if (message.hop === message.maxHops) observe(message.id, message.origin, "hop-limit", previous, message.hop, message.maxHops);
-  else await forward(message, previous);
+  else void forward(message, previous);
+  return true;
 }
 await peer.handle(relayProtocol, async (stream, connection) => {
   let buffer = "";
@@ -204,7 +241,9 @@ await peer.handle(relayProtocol, async (stream, connection) => {
     buffer = "";
     try {
       const value = JSON.parse(frame);
-      if (validEnvelope(value) && value.hop >= 1 && value.origin !== self && (value.hop !== 1 || value.origin === previous)) void accept(value, previous);
+      if (validEnvelope(value) && value.hop >= 1 && value.origin !== self && (value.hop !== 1 || value.origin === previous)) {
+        void accept(value, previous).then(ok => { if (ok) stream.send(encoder.encode(JSON.stringify({ type: "ack", id: value.id, origin: value.origin, hop: value.hop }) + "\n")); }).catch(error => console.warn("ACK failed:", error));
+      }
     } catch { /* invalid frame */ }
   });
 });
@@ -317,7 +356,7 @@ pubsub.addEventListener("message", (event) => {
     try {
       const v = JSON.parse(raw);
       if (typeof v.id === "string" && v.id.length <= 128 && typeof v.origin === "string" && v.origin.length <= 128 &&
-          ["published","received","hop-limit","send-failed"].includes(v.kind) &&
+          ["published","received","hop-limit","send-failed","acknowledged"].includes(v.kind) &&
           Number.isInteger(v.hop) && Number.isInteger(v.maxHops) && v.hop >= 0 && v.hop <= v.maxHops && v.maxHops <= 8 &&
           (v.from === undefined || (typeof v.from === "string" && v.from.length <= 128))) {
         recordTrace({ id: v.id, origin: v.origin, observer: event.detail.from.toString(), kind: v.kind, timestamp: Date.now(), from: v.from, hop: v.hop, maxHops: v.maxHops });
