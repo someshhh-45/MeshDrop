@@ -20,7 +20,7 @@ export async function verifyEnvelope(m: Envelope) {
     return await key.verify(signedBytes(m),Buffer.from(m.signature,"base64"));
   } catch { return false; }
 }
-function base58(bytes: Uint8Array) {
+export function base58(bytes: Uint8Array) {
   const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
   let n=0n; for(const byte of bytes) n=(n<<8n)+BigInt(byte);
   let out=""; while(n>0n){out=alphabet[Number(n%58n)]+out;n/=58n;}

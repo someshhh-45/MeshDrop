@@ -1,6 +1,8 @@
 
 import { eligible, labLocation, nextStage, stages, validCenter, type Scope, type Location } from "./geo";
 import {createLocationService} from "./location";
+import {signLocation,verifyLocation} from "./locationReport";
+import {fallbackHops} from "./locationConfidence";
 import { policy, GENERAL, validGroup, isPriority, type Priority } from "./policy";
 import { createRateLimiter } from "./rateLimiter";
 import { writeAtomic, readArray } from "./storage";
@@ -26,7 +28,7 @@ const labPort = Number(process.env.MESH_BRIDGE_PORT ?? 8787);
 if (labMode && ![8787,8788,8789,8790].includes(labPort)) throw new Error("Lab bridge must be 8787–8790");
 const protocol = "/meshdrop/chat/1.0.0";
 const relayProtocol = "/meshdrop/bounded/6.0.0";
-const locationProtocol="/meshdrop/location/1.0.0";
+const locationProtocol="/meshdrop/location/2.0.0";
 const traceTopic = "meshdrop/trace/1.0.0";
 
 const encoder = new TextEncoder();
@@ -119,15 +121,26 @@ function ownLocation(){return labMode?labLocation(labPort):locations.get();}
 function scopeEligible(scope:Scope){const here=ownLocation();return eligible(scope,here);}
 async function locationForPeer(id:string):Promise<Location|undefined>{
   if(labMode){const row=topology.get(id);return row&&Date.now()-row.observedAt<=20000&&row.labPort!==undefined?labLocation(row.labPort):undefined;}
-  const target=peer.getPeers().find(p=>p.toString()===id);if(!target||!locations.get())return undefined;
+  const target=peer.getPeers().find(p=>p.toString()===id);
+  if(!target||!locations.get())return undefined;
+  const nonce=randomUUID();
   try{
     const stream=await peer.dialProtocol(target,locationProtocol,{signal:AbortSignal.timeout(3000)});
     try{return await new Promise<Location|undefined>(resolve=>{
-      let buffer="",done=false;const decoder=new TextDecoder();
+      let buffer="",done=false,verifying=false;const decode=new TextDecoder();
       const finish=(value?:Location)=>{if(done)return;done=true;clearTimeout(timer);stream.removeEventListener("message",onMessage);stream.removeEventListener("close",onClose);resolve(value);};
       const onClose=()=>finish();
-      const onMessage=(event:{data:{subarray():Uint8Array}})=>{buffer+=decoder.decode(event.data.subarray(),{stream:true});if(buffer.length>2048){finish();return;}if(!buffer.includes("\\n"))return;try{finish(locations.resolve(JSON.parse(buffer.split("\\n")[0])));}catch{finish();}};
-      const timer=setTimeout(()=>finish(),3000);stream.addEventListener("message",onMessage);stream.addEventListener("close",onClose);stream.send(encoder.encode("location\\n"));
+      const onMessage=(event:{data:{subarray():Uint8Array}})=>{
+        if(done||verifying)return;
+        buffer+=decode.decode(event.data.subarray(),{stream:true});
+        if(buffer.length>2048){finish();return;}
+        if(!buffer.includes("\n"))return;
+        verifying=true;
+        try{const value:unknown=JSON.parse(buffer.split("\n")[0]);void verifyLocation(value,id,nonce).then(fix=>finish(locations.resolve(fix))).catch(()=>finish());}catch{finish();}
+      };
+      const timer=setTimeout(()=>finish(),3000);
+      stream.addEventListener("message",onMessage);stream.addEventListener("close",onClose);
+      stream.send(encoder.encode(JSON.stringify({nonce})+"\n"));
     });}finally{void stream.close().catch(()=>{});}
   }catch{return undefined;}
 }
@@ -363,16 +376,19 @@ async function accept(message: Envelope, previous?: string) {
 await peer.handle(locationProtocol,async(stream,connection)=>{
   const id=connection.remotePeer.toString();
   let handled=false,buffer="";
+  const timer=setTimeout(()=>{handled=true;void stream.close().catch(()=>{});},4000);
+  stream.addEventListener("close",()=>clearTimeout(timer));
   stream.addEventListener("message",event=>{
     if(handled)return;
     buffer+=decoder.decode(event.data.subarray());
-    if(buffer.length>64){handled=true;void stream.close().catch(()=>{});return;}
+    if(buffer.length>128){handled=true;void stream.close().catch(()=>{});return;}
     if(!buffer.includes("\n"))return;
     handled=true;
-    if(!labMode&&buffer==="location\n"&&allow("location:"+id,60,60,false)){
-      const fix=locations.get();
-      stream.send(encoder.encode(JSON.stringify(fix??null)+"\n"));
-    }else void stream.close().catch(()=>{});
+    try{
+      const request=JSON.parse(buffer.split("\n")[0]);
+      if(labMode||typeof request.nonce!=="string"||!/^[a-f0-9-]{36}$/.test(request.nonce)||!allow("location:"+id,60,60,false))throw Error("Invalid location request");
+      void signLocation(identity,self,request.nonce,locations.get()??null).then(report=>stream.send(encoder.encode(JSON.stringify(report)+"\n"))).catch(()=>void stream.close().catch(()=>{}));
+    }catch{void stream.close().catch(()=>{});}
   });
 });
 await peer.handle(relayProtocol, async (stream, connection) => {
@@ -463,11 +479,18 @@ socket.on("message", async (raw) => {
       const reject=(reason:string)=>socket.send(JSON.stringify({type:"publish-rejected",reason}));
       if(payload.action==="start"){
         const center=locations.get();
-        if(!center){reject("Enable a fresh location and install offline boundaries before requesting scoped help.");return;}
+        if(!center){reject("No reliable location. Use limited emergency broadcast if you accept that geographical boundaries cannot be guaranteed.");return;}
         if(typeof payload.text!=="string"||!payload.text.trim()||payload.text.length>4096||searches.size>=10||!allow("local:sos",policy.sos.burst,policy.sos.refill)){reject("Invalid request or search capacity reached");return;}
         const s:Search={root:randomUUID(),text:payload.text.trim(),started:Date.now(),stage:0,paused:false,center};
         searches.set(s.root,s);
         if(!(await sendStage(s,0))){searches.delete(s.root);reject("Request was not stored");}
+      }else if(payload.action==="fallback"){
+        if(typeof payload.text!=="string"||!payload.text.trim()||payload.text.length>4000){reject("Enter an assistance request");return;}
+        const message:Envelope={id:randomUUID(),origin:self,sender:"Emergency fallback",text:"[Location unverified — limited broadcast] "+payload.text.trim(),timestamp:Date.now(),expiresAt:Date.now()+5*60000,maxHops:fallbackHops(),hop:0,priority:"sos",group:GENERAL};
+        await signEnvelope(message,identity);
+        if(!allow("local:sos",policy.sos.burst,policy.sos.refill)||!(await accept(message))){
+          const reason=enqueue(message);if(reason)reject(reason);
+        }else publishStatus(message,"stored — awaiting peer acknowledgement");
       }else if(payload.action==="offer"){
         const row=[...store.values()].filter(r=>r.message.scope?.root===payload.root&&r.message.scope.kind==="request"&&r.message.origin!==self&&r.message.expiresAt>Date.now()).sort((a,b)=>b.message.scope!.stage-a.message.scope!.stage)[0];
         if(!row?.message.scope||!allow("local:sos",policy.sos.burst,policy.sos.refill)){reject("Request unavailable or rate limit reached");return;}
