@@ -1,5 +1,6 @@
 
 import { createLibp2p } from "libp2p";
+import { mdns } from "@libp2p/mdns";
 import { gossipsub } from "@libp2p/gossipsub";
 import { WebSocketServer, WebSocket } from "ws";
 import { randomUUID } from "node:crypto";
@@ -20,6 +21,7 @@ const peer = await createLibp2p({
     listen: [process.env.MESH_LISTEN_ADDRESS ?? "/ip4/0.0.0.0/tcp/0"],
   },
   transports: [tcp()],
+  peerDiscovery: [mdns({ serviceTag: "_meshdrop._udp.local" })],
   connectionEncrypters: [noise()],
   streamMuxers: [yamux()],
   services: {
@@ -84,6 +86,7 @@ wss.on("connection", (socket) => {
       status: "connected",
       peerId: peer.peerId.toString(),
       peerCount: peer.getPeers().length,
+      peers: peer.getPeers().map(id => id.toString()),
     }),
   );
 
@@ -236,6 +239,19 @@ await peer.handle(protocol, async (stream, connection) => {
   });
 });
 
+
+const dialing = new Set<string>();
+peer.addEventListener("peer:discovery", (event) => {
+  const id = event.detail.id.toString();
+  if (id === peer.peerId.toString() || dialing.has(id) || peer.getPeers().some(p => p.toString() === id)) return;
+  if (!event.detail.multiaddrs.length || dialing.size >= 8) return;
+  dialing.add(id);
+  console.log("Discovered peer:", id);
+  void peer.dial(event.detail.multiaddrs, { signal: AbortSignal.timeout(10000) })
+    .then(() => console.log("Automatically connected:", id))
+    .catch(error => console.warn("Discovery dial failed:", id, error.message))
+    .finally(() => dialing.delete(id));
+});
 
 peer.addEventListener("peer:connect", (event) => {
   console.log("Connected to peer:", event.detail.toString());
