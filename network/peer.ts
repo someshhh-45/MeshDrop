@@ -1,3 +1,4 @@
+import {closureScope,closureExpiry,matchesRequest,stageId} from "./requestLifecycle";
 
 import { eligible, labLocation, nextStage, stages, validCenter, type Scope, type Location } from "./geo";
 import {createLocationService} from "./location";
@@ -88,6 +89,7 @@ function sendGroups(){for(const client of wss.clients)if(client.readyState===Web
 const history = new Map<string, ChatMessage>();
 function deliverToBrowsers(message: ChatMessage) {
   if(message.scope&&!scopeEligible(message.scope))return;
+  if(message.scope&&message.scope.kind!=="close"&&isClosed(message.scope))return;
   if (history.has(message.id)) return;
   history.set(message.id, message);
   if (history.size > 500) history.delete(history.keys().next().value!);
@@ -274,9 +276,15 @@ async function flush() {
   finally { flushing = false; }
 }
 const dtnTimer = setInterval(() => void flush(), 5000);
-type Search = { root:string; text:string; started:number; stage:number; paused:boolean; center?:Location };
+type Search = import("./requestLifecycle").Search;
 const searches=new Map<string,Search>();
 const searchFile=join(directory,"geo-searches.json");
+const closedFile=join(directory,"closed-requests.json");
+const closed=new Map<string,number>();
+for(const entry of readArray(closedFile)){if(Array.isArray(entry)&&typeof entry[0]==="string"&&typeof entry[1]==="number"&&entry[1]>Date.now())closed.set(entry[0],entry[1]);}
+function closureKey(scope:Scope){return scope.requester+":"+scope.root;}
+function isClosed(scope:Scope){return (closed.get(closureKey(scope))??0)>Date.now();}
+function markClosed(scope:Scope,expiry:number){for(const [k,v] of closed)if(v<=Date.now())closed.delete(k);if(closed.size>=2000&&!closed.has(closureKey(scope)))throw Error("Closure storage capacity reached");closed.set(closureKey(scope),expiry);writeAtomic(closedFile,[...closed]);}
 function saveSearches(){writeAtomic(searchFile,[...searches.values()]);}
 for(const value of readArray(searchFile).slice(0,10)){
   if(!value||typeof value!=="object")continue;
@@ -288,10 +296,18 @@ async function sendStage(s:Search, stage:number){
   const center=s.center??(labMode?labLocation(labPort):undefined);
   if(!center||s.paused||!ownLocation())return false;
   const scope:Scope={root:s.root,center,stage,kind:"request",requester:self};
-  const message:Envelope={id:s.root+"-"+stage,origin:self,sender:labMode?"Lab help request":"Local help request",text:s.text,timestamp:s.started,expiresAt:s.started+30*60000,maxHops:stages[stage].hops,hop:0,priority:"sos",group:GENERAL,scope};
+  const message:Envelope={id:stageId(s.root,stage),origin:self,sender:labMode?"Lab help request":"Local help request",text:s.text,timestamp:s.started,expiresAt:s.started+30*60000,maxHops:stages[stage].hops,hop:0,priority:"sos",group:GENERAL,scope};
   await signEnvelope(message,identity);
   if(!(await accept(message)))return false;
   s.stage=stage;saveSearches();publishSearch(s);return true;
+}
+async function closeSearch(s:Search,outcome:"accepted"|"cancelled"){
+  const scope=closureScope(s,self);
+  if(!scope||closureExpiry(s)<=Date.now())return false;
+  s.paused=true;s.outcome=outcome;saveSearches();publishSearch(s);
+  const message:Envelope={id:s.root+"-close",origin:self,sender:"Requester",text:outcome==="accepted"?"Assistance accepted":"Request cancelled",timestamp:s.started,expiresAt:closureExpiry(s),maxHops:stages[scope.stage].hops,hop:0,priority:"sos",group:GENERAL,scope};
+  await signEnvelope(message,identity);
+  return accept(message);
 }
 let expanding=false;
 async function expandSearches(){
@@ -299,6 +315,7 @@ async function expandSearches(){
   expanding=true;
   try{for(const s of searches.values()){
     if(Date.now()-s.started>=30*60000){searches.delete(s.root);saveSearches();continue;}
+    if(!labMode&&s.paused&&s.outcome&&s.outcome!=="expired"&&s.center&&!isClosed({root:s.root,center:s.center,stage:s.stage,kind:"close",requester:self})){await closeSearch(s,s.outcome);continue;}
     const next=nextStage(s.stage,Date.now()-s.started,s.paused);
     if(next!==undefined)await sendStage(s,next);
   }}catch(error){console.error("Geographic expansion failed",error);}finally{expanding=false;}
@@ -306,6 +323,7 @@ async function expandSearches(){
 const geoTimer=setInterval(()=>void expandSearches(),1000);
 async function forward(message: Envelope, previous?: string) {
   if(message.scope&&!scopeEligible(message.scope))return;
+  if(message.scope&&message.scope.kind!=="close"&&isClosed(message.scope))return;
   if(!labMode&&message.scope?.kind==="request"&&message.origin===self&&searches.get(message.scope.root)?.paused)return;
   if (message.hop >= message.maxHops || message.expiresAt <= Date.now()) return;
   const row = store.get(keyOf(message));
@@ -314,6 +332,7 @@ async function forward(message: Envelope, previous?: string) {
   await Promise.allSettled(peer.getPeers().filter(p => p.toString() !== previous && p.toString() !== message.origin && !row.sent.includes(p.toString())).map(async target => {
     const id = target.toString();
     if(message.scope&&!eligible(message.scope,await locationForPeer(id)))return;
+    if(message.scope&&message.scope.kind!=="close"&&isClosed(message.scope))return;
     const flight = keyOf(message) + ":" + id;
     if (inFlight.has(flight)) return;
     inFlight.add(flight);
@@ -357,6 +376,7 @@ async function accept(message: Envelope, previous?: string) {
   if (!validEnvelope(message) || (message.scope&&!scopeEligible(message.scope))) { security.invalid++; return false; }
   if (!(await verifyEnvelope(message))) { security.invalid++; return false; }
   prune();
+  if(message.scope&&message.scope.kind!=="close"&&isClosed(message.scope))return false;
   const key = keyOf(message);
   if (store.has(key)) {
     if (store.get(key)!.message.signature !== message.signature) { security.invalid++; return false; }
@@ -367,6 +387,7 @@ async function accept(message: Envelope, previous?: string) {
   if (store.size >= 500 || [...store.values()].filter(r=>r.message.priority===message.priority).length >= limits.storage) { security.capacityRejected++; security.priorityRejected[message.priority]++; return false; }
   store.set(key, { message, previous, sent: [], ackVersion: 3 });
   try { persist(); } catch (error) { store.delete(key); console.error("DTN storage failed:",error); return false; }
+  if(message.scope?.kind==="close"){try{markClosed(message.scope,message.expiresAt);}catch(error){store.delete(key);persist();console.error("Closure persistence failed",error);return false;}}
   security.verified++;
   if(message.scope?.kind==="offer"&&message.scope.requester===self){const search=searches.get(message.scope.root);if(labMode&&search&&message.origin!==self&&message.scope.center.region===(search.center??labLocation(labPort))?.region){search.paused=true;saveSearches();publishSearch(search);}}
   deliverToBrowsers(message);
@@ -462,7 +483,7 @@ wss.on("connection", (socket) => {
   for(const search of searches.values())socket.send(JSON.stringify({type:"geo-search",...search}));
   for(const row of outcomes.values())socket.send(JSON.stringify({type:"admission-status",...row}));
   for (const message of history.values()) {
-    if(!groups.has(message.group??GENERAL)||message.scope&&!scopeEligible(message.scope))continue;
+    if(!groups.has(message.group??GENERAL)||message.scope&&!scopeEligible(message.scope)||message.scope&&message.scope.kind!=="close"&&isClosed(message.scope))continue;
     socket.send(JSON.stringify({ type: "message", message }));
   }
 
@@ -502,9 +523,9 @@ socket.on("message", async (raw) => {
       }else if(payload.action==="accept-offer"){
         const s=searches.get(payload.root);
         const row=[...store.values()].find(r=>r.message.id===payload.offerId&&r.message.scope?.kind==="offer"&&r.message.scope.root===payload.root&&r.message.scope.requester===self&&r.message.origin!==self&&r.message.expiresAt>Date.now());
-        if(!s||s.paused||!row?.message.scope||!s.center||JSON.stringify(row.message.scope.center)!==JSON.stringify(s.center)||row.message.scope.stage>s.stage){reject("No matching active assistance offer");return;}
-        s.paused=true;saveSearches();publishSearch(s);
-      }else if(payload.action==="stop"){const s=searches.get(payload.root);if(s){s.paused=true;saveSearches();publishSearch(s);}}
+        if(!s||s.paused||!row?.message.scope||!matchesRequest(s,row.message.scope,self)){reject("No matching active assistance offer");return;}
+        if(!(await closeSearch(s,"accepted")))reject("Local search stopped; closure delivery pending");
+      }else if(payload.action==="stop"){const s=searches.get(payload.root);if(s&&!s.paused&&!(await closeSearch(s,"cancelled")))reject("Local search stopped; closure delivery pending");}
       return;
     }
     if(payload.type==="group-command"){

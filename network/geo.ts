@@ -1,7 +1,7 @@
 // Lab-only geographic policy. Coordinates and region labels are simulated, not GPS.
 import {distanceKm, type GeographicLocation} from "./geography";
 export type Location = { x: number; y: number; region: "A" | "B"; mode?:undefined } | GeographicLocation;
-export type Scope = { root: string; center: Location; stage: number; kind: "request" | "offer"; requester: string };
+export type Scope = { root: string; center: Location; stage: number; kind: "request" | "offer" | "close"; requester: string };
 export const stages = [
   { after: 0, radius: 0.5, hops: 2 },
   { after: 30_000, radius: 1, hops: 3 },
@@ -23,7 +23,7 @@ export function validScope(v: unknown): v is Scope {
   return typeof s.root === "string" && s.root.length > 0 && s.root.length <= 128 &&
     typeof s.requester === "string" && s.requester.length > 0 && s.requester.length <= 128 &&
     Number.isInteger(s.stage) && s.stage >= 0 && s.stage < stages.length &&
-    (s.kind === "request" || s.kind === "offer") &&
+    (s.kind === "request" || s.kind === "offer" || s.kind === "close") &&
     validCenter(s.center);
 }
 export function validCenter(c:unknown):c is Location {

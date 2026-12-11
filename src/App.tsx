@@ -127,7 +127,7 @@ function PeerView() {
           <p>{locationStatus}</p><p>Coordinates are shared with connected peers over encrypted links when requested; device reports are not independently verified.</p>
           <button type="button" onClick={()=>{if(!draft.trim()){setRejection("Describe the assistance needed in the message field.");return;}if(!bridgeCommand({type:"geo-command",action:"start",text:draft.trim()}))setRejection("Bridge offline");}}>Request geographically scoped help</button>
           <button type="button" onClick={()=>{if(!draft.trim()){setRejection("Describe the assistance needed in the message field.");return;}if(!window.confirm("Location may be unknown. This two-hop emergency broadcast cannot guarantee regional isolation. Continue?"))return;if(!bridgeCommand({type:"geo-command",action:"fallback",text:draft.trim()}))setRejection("Bridge offline");}}>Limited emergency broadcast without location</button>
-          {search&&<p>Search stage {search.stage+1} · {search.paused?"Paused":"Active"} <button type="button" onClick={()=>bridgeCommand({type:"geo-command",action:"stop",root:search.root})}>Stop local search</button></p>}
+          {search&&<p>Search stage {search.stage+1} · {search.paused?"Paused":"Active"} <button type="button" onClick={()=>bridgeCommand({type:"geo-command",action:"stop",root:search.root})}>Cancel request</button></p>}
           <p className="eyebrow section-label">NETWORK</p>
           <a className="view-link" href={`/admin?bridge=${bridgePort}`}>Open monitoring view ↗</a>
 
@@ -209,7 +209,7 @@ function PeerView() {
                     >
                       {message.text}
                     </div>
-                    {message.scope?.kind==="request"&&message.hop!==0&&<button type="button" onClick={()=>bridgeCommand({type:"geo-command",action:"offer",root:message.scope!.root})}>Offer assistance</button>}
+                    {message.scope?.kind==="request"&&message.hop!==0&&!visible.some(m=>m.scope?.kind==="close"&&m.scope.root===message.scope?.root)&&<button type="button" onClick={()=>bridgeCommand({type:"geo-command",action:"offer",root:message.scope!.root})}>Offer assistance</button>}
                     {message.scope?.kind==="offer"&&search?.root===message.scope.root&&!search.paused&&<button type="button" onClick={()=>bridgeCommand({type:"geo-command",action:"accept-offer",root:message.scope!.root,offerId:message.id})}>Accept offer (responder not verified)</button>}
                   </article>
                 );

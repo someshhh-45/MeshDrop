@@ -15,6 +15,7 @@ class MainActivity : Activity() {
     private lateinit var result: TextView
     private lateinit var test: Button
     private var received = 0
+    private var gnss: GnssLocation? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 48, 32, 32) }
@@ -24,6 +25,9 @@ class MainActivity : Activity() {
         status = line("Starting")
         count = line("Discovered devices: 0")
         result = line("No test results")
+        val gps = line("GPS not enabled")
+        gnss = GnssLocation(this) { gps.text = it }
+        layout.addView(Button(this).apply { text = "Test native GPS"; setOnClickListener { if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION), 20) else gnss?.start() } })
         test = Button(this).apply { text = "Test connection"; isEnabled = false; layout.addView(this) }
         setContentView(layout)
         test.setOnClickListener {
@@ -53,7 +57,12 @@ class MainActivity : Activity() {
             status.text = "Unable to start local network: " + (e.message ?: "unknown error")
         }
     }
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 20) gnss?.start()
+    }
     override fun onStop() {
+        gnss?.stop()
         discovery?.close(); discovery = null
         transport?.close(); transport = null
         test.isEnabled = false

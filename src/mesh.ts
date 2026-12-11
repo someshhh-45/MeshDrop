@@ -7,7 +7,7 @@ export type MeshMessage = {
   timestamp: number;
   maxHops?: number;
   priority?: Priority;
-  scope?: {root:string;kind:"request"|"offer";stage:number};
+  scope?: {root:string;kind:"request"|"offer"|"close";stage:number};
   hop?:number;
   group?: string;
 };
