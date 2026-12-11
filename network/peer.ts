@@ -4,6 +4,8 @@ import { mdns } from "@libp2p/mdns";
 import { gossipsub } from "@libp2p/gossipsub";
 import { WebSocketServer, WebSocket } from "ws";
 import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
+import { join } from "node:path";
 import { tcp } from "@libp2p/tcp";
 import { noise } from "@libp2p/noise";
 import { yamux } from "@libp2p/yamux";
@@ -35,7 +37,6 @@ const peer = await createLibp2p({
   },
 });
 
-const topic = "meshdrop/emergency/1.0.0";
 const telemetryTopic = "meshdrop/topology/1.0.0";
 
 const pubsub = peer.services.pubsub;
@@ -78,7 +79,7 @@ function updateTopology() {
 }
 function snapshot() {
   updateTopology();
-  return JSON.stringify({ type: "monitor", nodes: [...topology.values()], activity });
+  return JSON.stringify({ type: "monitor", nodes: [...topology.values()], activity, dtn: dtnStats() });
 }
 function broadcastMonitor() {
   const data = snapshot();
@@ -97,7 +98,56 @@ function observe(id: string, origin: string, kind: string, from?: string, hop?: 
 }
 pubsub.subscribe(traceTopic);
 
-const seen = new Map<string, number>();
+type Stored = { message: Envelope; previous?: string; sent: string[] };
+const store = new Map<string, Stored>();
+const directory = join(".meshdrop", labMode ? "lab" : "peer", String(bridgePort));
+mkdirSync(directory, { recursive: true, mode: 0o700 });
+const file = join(directory, "messages.json");
+const keyOf = (m: Envelope) => m.origin + ":" + m.id;
+let expiredCount = 0;
+function persist() {
+  writeFileSync(file + ".tmp", JSON.stringify([...store.values()]), { mode: 0o600 });
+  renameSync(file + ".tmp", file);
+}
+function prune() {
+  let changed = false;
+  for (const [key,row] of store) if (row.message.expiresAt <= Date.now()) {
+    store.delete(key); expiredCount++; changed = true;
+  }
+  if (changed) persist();
+}
+try {
+  const rows = JSON.parse(readFileSync(file, "utf8"));
+  if (!Array.isArray(rows)) throw new Error("Invalid message store");
+  for (const row of rows.slice(0,500)) {
+    if (validEnvelope(row.message) && Array.isArray(row.sent) && row.sent.every((s: unknown) => typeof s === "string")) {
+      // Locally originated messages are rebound to the new identity on restart.
+      // Previously received messages retain their original identity.
+      if (row.message.hop === 0) row.message.origin = self;
+      store.set(keyOf(row.message), row);
+      deliverToBrowsers(row.message);
+    }
+  }
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+}
+function dtnStats() {
+  const rows = [...store.values()];
+  return { stored: rows.length, relayable: rows.filter(r=>r.message.hop<r.message.maxHops && r.message.expiresAt>Date.now()).length, sentLinks: rows.reduce((n,r)=>n+r.sent.length,0), expired: expiredCount };
+}
+const inFlight = new Set<string>();
+let flushing = false;
+async function flush() {
+  if (flushing) return;
+  flushing = true;
+  try {
+    prune();
+    for (const row of store.values()) await forward(row.message, row.previous);
+    broadcastMonitor();
+  } catch (error) { console.error("DTN flush:", error); }
+  finally { flushing = false; }
+}
+const dtnTimer = setInterval(() => void flush(), 5000);
 function validEnvelope(v: any): v is Envelope {
   return v && typeof v.id === "string" && v.id.length <= 128 &&
     typeof v.origin === "string" && v.origin.length <= 128 &&
@@ -110,21 +160,32 @@ function validEnvelope(v: any): v is Envelope {
 }
 async function forward(message: Envelope, previous?: string) {
   if (message.hop >= message.maxHops || message.expiresAt <= Date.now()) return;
+  const row = store.get(keyOf(message));
+  if (!row) return;
   const next = { ...message, hop: message.hop + 1 };
-  await Promise.allSettled(peer.getPeers().filter(p => p.toString() !== previous && p.toString() !== message.origin).map(async target => {
+  await Promise.allSettled(peer.getPeers().filter(p => p.toString() !== previous && p.toString() !== message.origin && !row.sent.includes(p.toString())).map(async target => {
+    const id = target.toString();
+    const flight = keyOf(message) + ":" + id;
+    if (inFlight.has(flight)) return;
+    inFlight.add(flight);
     try {
+      if (message.expiresAt <= Date.now() || !peer.getPeers().some(p=>p.toString()===id)) return;
       const stream = await peer.dialProtocol(target, relayProtocol, { signal: AbortSignal.timeout(5000) });
       stream.send(encoder.encode(JSON.stringify(next) + "\n"));
       await stream.close();
-    } catch { observe(message.id, message.origin, "send-failed", target.toString(), next.hop, next.maxHops); }
+      row.sent.push(id);
+      try { persist(); } catch (error) { row.sent.pop(); throw error; }
+    } catch { observe(message.id, message.origin, "send-failed", id, next.hop, next.maxHops); }
+    finally { inFlight.delete(flight); }
   }));
 }
 async function accept(message: Envelope, previous?: string) {
   if (!validEnvelope(message)) return;
-  for (const [id, expiry] of seen) if (expiry <= Date.now()) seen.delete(id);
-  const key = message.origin + ":" + message.id;
-  if (seen.has(key) || seen.size >= 10000) return;
-  seen.set(key, message.expiresAt);
+  prune();
+  const key = keyOf(message);
+  if (store.has(key) || store.size >= 500) return;
+  store.set(key, { message, previous, sent: [] });
+  try { persist(); } catch (error) { store.delete(key); console.error("DTN storage failed:",error); return; }
   deliverToBrowsers(message);
   observe(message.id, message.origin, previous ? "received" : "published", previous, message.hop, message.maxHops);
   if (message.hop === message.maxHops) observe(message.id, message.origin, "hop-limit", previous, message.hop, message.maxHops);
@@ -275,71 +336,7 @@ pubsub.addEventListener("message", (event) => {
     } catch { /* malformed telemetry */ }
     return;
   }
-  if (event.detail.topic !== topic) return;
-
-  let message;
-
-  try {
-    message = JSON.parse(raw);
-  } catch {
-    message = {
-      id: randomUUID(),
-      sender: event.detail.from.toString(),
-      text: raw,
-      timestamp: Date.now(),
-    };
-  }
-
-  console.log(
-    "\nBroadcast received from",
-    event.detail.from.toString(),
-    message?.text,
-  );
-
-  if (!message || typeof message.text !== "string") return;
-  if (typeof message.id === "string" && !history.has(message.id)) observe(message.id, event.detail.from.toString(), "received");
-  deliverToBrowsers({
-    id: typeof message.id === "string" ? message.id : randomUUID(),
-    sender: typeof message.sender === "string" ? message.sender : event.detail.from.toString(),
-    text: message.text,
-    timestamp: typeof message.timestamp === "number" && Number.isFinite(message.timestamp) ? message.timestamp : Date.now(),
-  });
 });
-
-pubsub.subscribe(topic);
-
-console.log("Subscribed to topic:", topic);
-
-//const message = `Emergency test from ${peer.peerId.toString()}`;
-
-/*const publishTestMessage = async () => {
-  const message =
-    `Emergency test from ${peer.peerId.toString()}`;
-
-  for (let attempt = 1; attempt <= 10; attempt++) {
-    try {
-      await pubsub.publish(
-        topic,
-        new TextEncoder().encode(message)
-      );
-
-      console.log("Broadcast sent:", message);
-      return;
-    } catch (error) {
-      console.log(
-        `Broadcast attempt ${attempt}/10 failed; retrying...`
-      );
-
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-    }
-  }
-
-  console.error("Broadcast failed after 10 attempts.");
-};
-
-setTimeout(() => {
-  void publishTestMessage();
-}, 5000);*/
 
 // Register the receiver before accepting connections.
 await peer.handle(protocol, async (stream, connection) => {
@@ -377,6 +374,7 @@ peer.addEventListener("peer:connect", (event) => {
 
   broadcastPeerStatus();
   void announceTopology();
+  void flush();
 });
 
 peer.addEventListener("peer:disconnect", (event) => {
@@ -435,6 +433,7 @@ if (targetAddress && !labMode) {
 
 process.on("SIGINT", async () => {
   clearInterval(monitorTimer);
+  clearInterval(dtnTimer);
   wss.close();
   await peer.stop();
   process.exit(0);
