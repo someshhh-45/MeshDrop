@@ -118,7 +118,7 @@ function updateTopology() {
   for (const [id, row] of topology) if (Date.now() - row.observedAt > 20000) topology.delete(id);
 }
 function ownLocation(){return labMode?labLocation(labPort):locations.get();}
-function scopeEligible(scope:Scope){const here=ownLocation();return eligible(scope,here);}
+function scopeEligible(scope:Scope){const here=ownLocation();return (labMode?scope.center.mode===undefined:scope.center.mode==="gps"&&locations.validateCenter(scope.center))&&eligible(scope,here);}
 async function locationForPeer(id:string):Promise<Location|undefined>{
   if(labMode){const row=topology.get(id);return row&&Date.now()-row.observedAt<=20000&&row.labPort!==undefined?labLocation(row.labPort):undefined;}
   const target=peer.getPeers().find(p=>p.toString()===id);
@@ -305,6 +305,7 @@ async function expandSearches(){
 const geoTimer=setInterval(()=>void expandSearches(),1000);
 async function forward(message: Envelope, previous?: string) {
   if(message.scope&&!scopeEligible(message.scope))return;
+  if(!labMode&&message.scope?.kind==="request"&&message.origin===self&&searches.get(message.scope.root)?.paused)return;
   if (message.hop >= message.maxHops || message.expiresAt <= Date.now()) return;
   const row = store.get(keyOf(message));
   if (!row) return;
@@ -366,7 +367,7 @@ async function accept(message: Envelope, previous?: string) {
   store.set(key, { message, previous, sent: [], ackVersion: 3 });
   try { persist(); } catch (error) { store.delete(key); console.error("DTN storage failed:",error); return false; }
   security.verified++;
-  if(message.scope?.kind==="offer"&&message.scope.requester===self){const search=searches.get(message.scope.root);if(search&&message.origin!==self&&message.scope.center.region===(search.center??labLocation(labPort))?.region){search.paused=true;saveSearches();publishSearch(search);}}
+  if(message.scope?.kind==="offer"&&message.scope.requester===self){const search=searches.get(message.scope.root);if(labMode&&search&&message.origin!==self&&message.scope.center.region===(search.center??labLocation(labPort))?.region){search.paused=true;saveSearches();publishSearch(search);}}
   deliverToBrowsers(message);
   observe(message.id, message.origin, previous ? "received" : "published", previous, message.hop, message.maxHops);
   if (message.hop === message.maxHops) observe(message.id, message.origin, "hop-limit", previous, message.hop, message.maxHops);
@@ -471,7 +472,7 @@ socket.on("message", async (raw) => {
     if(payload.type==="location-update"&&!labMode){
       const fix=locations.update(payload.fix);
       if(fix)for(const row of store.values())if(row.message.scope&&row.message.expiresAt>Date.now())deliverToBrowsers(row.message);
-      socket.send(JSON.stringify({type:"location-status",ready:!!fix,reason:fix?"Location ready":locations.ready?"Location unavailable, inaccurate or outside known boundaries":"Offline boundary dataset missing"}));
+      socket.send(JSON.stringify({type:"location-status",ready:!!fix,region:fix?.region,reason:fix?"Location ready":locations.ready?"Location unavailable, inaccurate or outside known boundaries":"Offline boundary dataset missing"}));
       return;
     }
     if(payload.type==="location-clear"&&!labMode){locations.clear();return;}
@@ -497,6 +498,11 @@ socket.on("message", async (raw) => {
         const scope:Scope={...row.message.scope,kind:"offer"};
         const message:Envelope={id:randomUUID(),origin:self,sender:"Unverified responder",text:"Assistance offered",timestamp:Date.now(),expiresAt:row.message.expiresAt,maxHops:stages[scope.stage].hops,hop:0,priority:"sos",group:GENERAL,scope};
         await signEnvelope(message,identity);if(!(await accept(message)))reject("Offer was not stored");
+      }else if(payload.action==="accept-offer"){
+        const s=searches.get(payload.root);
+        const row=[...store.values()].find(r=>r.message.id===payload.offerId&&r.message.scope?.kind==="offer"&&r.message.scope.root===payload.root&&r.message.scope.requester===self&&r.message.origin!==self&&r.message.expiresAt>Date.now());
+        if(!s||s.paused||!row?.message.scope||!s.center||JSON.stringify(row.message.scope.center)!==JSON.stringify(s.center)||row.message.scope.stage>s.stage){reject("No matching active assistance offer");return;}
+        s.paused=true;saveSearches();publishSearch(s);
       }else if(payload.action==="stop"){const s=searches.get(payload.root);if(s){s.paused=true;saveSearches();publishSearch(s);}}
       return;
     }
@@ -577,7 +583,8 @@ socket.on("message", async (raw) => {
       return;
     }
 
-    const maxHops = incoming.maxHops ?? 3;
+    if(!labMode&&priority==="sos"){socket.send(JSON.stringify({type:"publish-rejected",reason:"Use the geographic assistance request or explicit emergency fallback."}));return;}
+    const maxHops = labMode?(incoming.maxHops ?? 3):2;
     const envelope: Envelope = { ...message, sender: String(message.sender).slice(0,128), origin: self, hop: 0, maxHops, priority, group, expiresAt: Date.now() + 30 * 60000 };
     if (!validEnvelope(envelope)) { security.invalid++; return; }
     await signEnvelope(envelope,identity);

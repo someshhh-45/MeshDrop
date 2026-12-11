@@ -12,6 +12,7 @@ export function createLocationService(path:string){
     const region=resolveRegion(f,boundaries);
     return region?{latitude:f.latitude,longitude:f.longitude,accuracy:f.accuracy,timestamp:f.timestamp,region,dataset,mode:"gps"}:undefined;
   }
+  function validateCenter(f:GeographicLocation){return !!dataset&&f.dataset===dataset&&resolveRegion(f,boundaries)===f.region;}
   function get(){
     if(!sharing)return undefined;
     const fix=cachedFix(current);
@@ -19,5 +20,5 @@ export function createLocationService(path:string){
     const region=resolveRegion(fix,boundaries);
     return region?{...fix,region,dataset,mode:"gps" as const}:undefined;
   }
-  return {resolve,update(f:unknown){sharing=true;if(validFix(f)&&(!current||f.timestamp>=current.timestamp))current=f;return get();},clear(){sharing=false;current=undefined;},get,ready:!!dataset};
+  return {resolve,validateCenter,update(f:unknown){sharing=true;if(validFix(f)&&(!current||f.timestamp>=current.timestamp))current=f;return get();},clear(){sharing=false;current=undefined;},get,ready:!!dataset};
 }

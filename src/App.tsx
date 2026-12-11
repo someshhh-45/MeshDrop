@@ -6,8 +6,6 @@ import {
   publishLocalMessage,
   subscribeToMessages,
   subscribeToAdmission,
-  subscribeToGroups,
-  changeGroup,
   type AdmissionStatus,
   subscribeToNetworkStatus,
   subscribeToPeerCount,
@@ -42,16 +40,11 @@ function PeerView() {
   const [search,setSearch]=useState<{root:string;stage:number;paused:boolean}|null>(null);
   useEffect(()=>{const loc=(e:Event)=>setLocationStatus(String((e as CustomEvent).detail.reason));const geo=(e:Event)=>setSearch((e as CustomEvent).detail);window.addEventListener("meshdrop-location-status",loc);window.addEventListener("meshdrop-geo-search",geo);return()=>{window.removeEventListener("meshdrop-location-status",loc);window.removeEventListener("meshdrop-geo-search",geo);};},[]);
   useEffect(()=>{if(!locationEnabled)return;if(!navigator.geolocation){setLocationStatus("Geolocation unsupported");return;}const id=navigator.geolocation.watchPosition(p=>{if(!bridgeCommand({type:"location-update",fix:{latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy,timestamp:p.timestamp}}))setLocationStatus("Bridge offline");},e=>{setLocationStatus(e.message);if(e.code===1)bridgeCommand({type:"location-clear"});},{enableHighAccuracy:true,maximumAge:10000,timeout:20000});return()=>{navigator.geolocation.clearWatch(id);bridgeCommand({type:"location-clear"});};},[locationEnabled]);
-  const [groups,setGroups]=useState(["general"]);
-  const [activeGroup,setActiveGroup]=useState("general");
-  const [groupInput,setGroupInput]=useState("");
-  useEffect(()=>subscribeToGroups(next=>{setGroups(next);setActiveGroup(old=>next.includes(old)?old:"general");}),[]);
-  const visible=messages.filter(m=>(m.group??"general")===activeGroup&&groups.includes(activeGroup));
+  const visible=messages.filter(m=>(m.group??"general")==="general");
   const [admission,setAdmission]=useState<AdmissionStatus[]>([]);
   useEffect(()=>subscribeToAdmission(setAdmission),[]);
   const [rejection, setRejection] = useState("");
   useEffect(()=>{const handler=(e:Event)=>setRejection(String((e as CustomEvent).detail)); window.addEventListener("meshdrop-rejected",handler);return()=>window.removeEventListener("meshdrop-rejected",handler);},[]);
-  const [maxHops, setMaxHops] = useState(3);
   const [networkStatus, setNetworkStatus] =
     useState<NetworkStatus>("disconnected");
   const [peerCount, setPeerCount] = useState(0);
@@ -89,9 +82,9 @@ function PeerView() {
     publishLocalMessage(
       DEVICE_NAME,
       text,
-      maxHops,
+      2,
       priority,
-      activeGroup,
+      "general",
     );
 
     setDraft("");
@@ -134,13 +127,7 @@ function PeerView() {
           <p>{locationStatus}</p><p>Coordinates are shared with connected peers over encrypted links when requested; device reports are not independently verified.</p>
           <button type="button" onClick={()=>{if(!draft.trim()){setRejection("Describe the assistance needed in the message field.");return;}if(!bridgeCommand({type:"geo-command",action:"start",text:draft.trim()}))setRejection("Bridge offline");}}>Request geographically scoped help</button>
           <button type="button" onClick={()=>{if(!draft.trim()){setRejection("Describe the assistance needed in the message field.");return;}if(!window.confirm("Location may be unknown. This two-hop emergency broadcast cannot guarantee regional isolation. Continue?"))return;if(!bridgeCommand({type:"geo-command",action:"fallback",text:draft.trim()}))setRejection("Bridge offline");}}>Limited emergency broadcast without location</button>
-          {search&&<p>Search stage {search.stage+1} · {search.paused?"Paused":"Active"} <button type="button" onClick={()=>bridgeCommand({type:"geo-command",action:"stop",root:search.root})}>Pause</button></p>}
-          <p className="eyebrow section-label">OPTIONAL INCIDENT GROUPS</p>
-          <div className="monitor-list">{groups.map(id=><button key={id} className="peer-row" onClick={()=>setActiveGroup(id)}>{id===activeGroup?"● ":""}{id}</button>)}</div>
-          <input aria-label="Incident ID" placeholder="Incident ID (e.g. flood-demo)" value={groupInput} onChange={e=>setGroupInput(e.target.value)}/>
-          <button type="button" className="send-button" onClick={()=>{const id=groupInput.trim().toLowerCase();if(id){changeGroup("join",id);setGroupInput("");}}}>Create / Join incident</button>
-          <button type="button" disabled={activeGroup==="general"} onClick={()=>changeGroup("leave",activeGroup)}>Leave selected incident</button>
-          <p className="sidebar-note">Share the incident ID offline. Groups filter chat; they are not private.</p>
+          {search&&<p>Search stage {search.stage+1} · {search.paused?"Paused":"Active"} <button type="button" onClick={()=>bridgeCommand({type:"geo-command",action:"stop",root:search.root})}>Stop local search</button></p>}
           <p className="eyebrow section-label">NETWORK</p>
           <a className="view-link" href={`/admin?bridge=${bridgePort}`}>Open monitoring view ↗</a>
 
@@ -181,7 +168,7 @@ function PeerView() {
           <header className="chat-header">
             <div className="avatar">✳</div>
             <div>
-              <h2>{activeGroup==="general"?"General channel":activeGroup}</h2>
+              <h2>Local conversation</h2>
               <p>MESHDROP network conversation</p>
             </div>
           </header>
@@ -223,6 +210,7 @@ function PeerView() {
                       {message.text}
                     </div>
                     {message.scope?.kind==="request"&&message.hop!==0&&<button type="button" onClick={()=>bridgeCommand({type:"geo-command",action:"offer",root:message.scope!.root})}>Offer assistance</button>}
+                    {message.scope?.kind==="offer"&&search?.root===message.scope.root&&!search.paused&&<button type="button" onClick={()=>bridgeCommand({type:"geo-command",action:"accept-offer",root:message.scope!.root,offerId:message.id})}>Accept offer (responder not verified)</button>}
                   </article>
                 );
               })
@@ -236,7 +224,6 @@ function PeerView() {
               sendMessage();
             }}
           >
-            <label>Max hops <select value={maxHops} onChange={e=>setMaxHops(Number(e.target.value))}>{[1,2,3,4,5,6,7,8].map(n=><option key={n}>{n}</option>)}</select></label>
             <input
               maxLength={4096}
               value={draft}
@@ -253,14 +240,14 @@ function PeerView() {
             <button
               className="emergency-button"
               type="button"
-              onClick={() => sendMessage("sos")}
-              title="Send an emergency test message"
+              onClick={() => {if(!draft.trim()){setRejection("Describe the assistance needed.");return;}if(!bridgeCommand({type:"geo-command",action:"start",text:draft.trim()}))setRejection("Local service offline");}}
+              title="Request geographically scoped assistance"
             >
               🚨 SOS
             </button>
           </form>
 
-          {admission.some(x=>x.priority!=="normal"&&(x.group??"general")===activeGroup)&&<section className="sidebar-note"><strong>Urgent outgoing messages</strong>{admission.filter(x=>x.priority!=="normal"&&(x.group??"general")===activeGroup).slice(-10).reverse().map(x=><p key={x.id}><b>{x.priority.toUpperCase()}</b> · {x.state}<br/>{x.text}</p>)}<p>Queued does not mean delivered. Use official emergency services when available.</p></section>}
+          {admission.some(x=>x.priority!=="normal"&&(x.group??"general")==="general")&&<section className="sidebar-note"><strong>Urgent outgoing messages</strong>{admission.filter(x=>x.priority!=="normal"&&(x.group??"general")==="general").slice(-10).reverse().map(x=><p key={x.id}><b>{x.priority.toUpperCase()}</b> · {x.state}<br/>{x.text}</p>)}<p>Queued does not mean delivered. Use official emergency services when available.</p></section>}
           {rejection && <p role="alert" className="sidebar-note">{rejection}</p>}
           <footer className="chat-footer">
             {networkStatus === "connected"
