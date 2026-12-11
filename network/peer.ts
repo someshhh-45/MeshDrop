@@ -18,7 +18,7 @@ const labMode = process.env.MESH_LAB === "1";
 const labPort = Number(process.env.MESH_BRIDGE_PORT ?? 8787);
 if (labMode && ![8787,8788,8789,8790].includes(labPort)) throw new Error("Lab bridge must be 8787–8790");
 const protocol = "/meshdrop/chat/1.0.0";
-const relayProtocol = "/meshdrop/bounded/4.0.0";
+const relayProtocol = "/meshdrop/bounded/5.0.0";
 const traceTopic = "meshdrop/trace/1.0.0";
 
 const encoder = new TextEncoder();
@@ -71,13 +71,21 @@ const wss = new WebSocketServer({
 type Priority = "normal" | "important" | "sos";
 const policy = { normal: { burst: 10, refill: 10, remote: 20, storage: 350, rank: 0 }, important: { burst: 5, refill: 5, remote: 10, storage: 100, rank: 1 }, sos: { burst: 3, refill: 3, remote: 6, storage: 50, rank: 2 } } as const;
 function isPriority(value: unknown): value is Priority { return value === "normal" || value === "important" || value === "sos"; }
-type ChatMessage = { id: string; sender: string; text: string; timestamp: number; maxHops?: number; priority?: Priority };
-type Envelope = ChatMessage & { origin: string; hop: number; maxHops: number; expiresAt: number; priority: Priority; publicKey?: string; signature?: string };
+const GENERAL = "general";
+function validGroup(v:unknown):v is string{return typeof v==="string"&&/^[a-z0-9][a-z0-9-]{0,63}$/.test(v);}
+const groups=new Set<string>([GENERAL]);
+const groupFile=join(directory,"incidents.json");
+try{const rows=JSON.parse(readFileSync(groupFile,"utf8"));if(!Array.isArray(rows))throw Error("Invalid incidents");for(const id of rows.slice(0,32))if(validGroup(id))groups.add(id);}catch(e){if((e as NodeJS.ErrnoException).code!=="ENOENT")throw e;}
+function saveGroups(){writeFileSync(groupFile+".tmp",JSON.stringify([...groups]),{mode:0o600});renameSync(groupFile+".tmp",groupFile);}
+function sendGroups(){for(const client of wss.clients)if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify({type:"groups",groups:[...groups]}));}
+type ChatMessage = { id: string; sender: string; text: string; timestamp: number; maxHops?: number; priority?: Priority; group?: string };
+type Envelope = ChatMessage & { origin: string; hop: number; maxHops: number; expiresAt: number; priority: Priority; group: string; publicKey?: string; signature?: string };
 const history = new Map<string, ChatMessage>();
 function deliverToBrowsers(message: ChatMessage) {
   if (history.has(message.id)) return;
   history.set(message.id, message);
   if (history.size > 500) history.delete(history.keys().next().value!);
+  if(!groups.has(message.group??GENERAL))return;
   const payload = JSON.stringify({ type: "message", message });
   let count = 0;
   for (const client of wss.clients) {
@@ -89,8 +97,8 @@ function deliverToBrowsers(message: ChatMessage) {
   console.log(`[bridge:${bridgePort}] Message ${message.id} sent to ${count} browser(s)`);
 }
 
-const topology = new Map<string, { id: string; neighbors: string[]; observedAt: number }>();
-type Trace = { id: string; origin: string; observer: string; kind: string; timestamp: number; from?: string; hop?: number; maxHops?: number };
+const topology = new Map<string, { id: string; neighbors: string[]; groups: string[]; observedAt: number }>();
+type Trace = { id: string; origin: string; observer: string; kind: string; timestamp: number; from?: string; hop?: number; maxHops?: number; group?: string };
 const activity: Trace[] = [];
 const self = peer.peerId.toString();
 const security = { verified: 0, invalid: 0, duplicates: 0, rateLimited: 0, capacityRejected: 0, priorityRejected: { normal: 0, important: 0, sos: 0 } };
@@ -108,7 +116,7 @@ function allow(key: string, capacity: number, perMinute: number, countRejection 
   return true;
 }
 function signedBytes(m: Envelope) {
-  return encoder.encode(JSON.stringify(["meshdrop-v4",m.id,m.origin,m.sender,m.text,m.timestamp,m.expiresAt,m.maxHops,m.priority]));
+  return encoder.encode(JSON.stringify(["meshdrop-v5",m.id,m.origin,m.sender,m.text,m.timestamp,m.expiresAt,m.maxHops,m.priority,m.group]));
 }
 async function signEnvelope(m: Envelope) {
   m.publicKey = Buffer.from(publicKeyToProtobuf(identity.publicKey)).toString("base64");
@@ -135,7 +143,7 @@ function base58(bytes: Uint8Array) {
 }
 
 function updateTopology() {
-  topology.set(self, { id: self, neighbors: peer.getPeers().map(p => p.toString()), observedAt: Date.now() });
+  topology.set(self, { id: self, neighbors: peer.getPeers().map(p => p.toString()), groups:[...groups], observedAt: Date.now() });
   for (const [id, row] of topology) if (Date.now() - row.observedAt > 20000) topology.delete(id);
 }
 function snapshot() {
@@ -153,7 +161,7 @@ function recordTrace(row: Trace) {
   broadcastMonitor();
 }
 function observe(id: string, origin: string, kind: string, from?: string, hop?: number, maxHops?: number) {
-  const row: Trace = { id, origin, observer: self, kind, timestamp: Date.now(), from, hop, maxHops };
+  const row: Trace = { id, origin, observer: self, kind, timestamp: Date.now(), from, hop, maxHops, group:store.get(origin+":"+id)?.message.group };
   recordTrace(row);
   void pubsub.publish(traceTopic, encoder.encode(JSON.stringify(row))).catch(() => {});
 }
@@ -161,7 +169,7 @@ pubsub.subscribe(traceTopic);
 
 type Stored = { message: Envelope; previous?: string; sent: string[]; ackVersion?: number };
 const store = new Map<string, Stored>();
-const file = join(directory, "priority-messages.json");
+const file = join(directory, "incident-messages.json");
 const keyOf = (m: Envelope) => m.origin + ":" + m.id;
 let expiredCount = 0;
 function persist() {
@@ -192,7 +200,7 @@ try {
 }
 // A separate, bounded admission queue; entries have not entered the mesh yet.
 const admission = new Map<string, Envelope>();
-const admissionFile = join(directory,"urgent-queue.json");
+const admissionFile = join(directory,"incident-urgent-queue.json");
 const admissionLimits = { important: 20, sos: 10 } as const;
 const outcomes = new Map<string, { id: string; priority: Priority; state: string; at: number; text?: string }>();
 let queueExpired = 0;
@@ -201,7 +209,7 @@ function saveAdmission() {
   renameSync(admissionFile+".tmp",admissionFile);
 }
 function publishStatus(message: Envelope, state: string) {
-  const row = {id:message.id,priority:message.priority,state,at:Date.now(),text:message.text};
+  const row = {id:message.id,priority:message.priority,group:message.group,state,at:Date.now(),text:message.text};
   outcomes.set(message.id,row);
   if(outcomes.size>100)outcomes.delete(outcomes.keys().next().value!);
   for(const client of wss.clients)if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify({type:"admission-status",...row}));
@@ -222,7 +230,7 @@ function enqueue(message: Envelope) {
   const same=admission.get(message.id);
   if(same){publishStatus(same,"queued");return null;}
   const normalize=(text:string)=>text.trim().replace(/\s+/g," ").toLowerCase();
-  if([...admission.values()].some(m=>m.priority===message.priority&&m.maxHops===message.maxHops&&normalize(m.text)===normalize(message.text)))return "Identical urgent message already queued";
+  if([...admission.values()].some(m=>m.priority===message.priority&&m.group===message.group&&m.maxHops===message.maxHops&&normalize(m.text)===normalize(message.text)))return "Identical urgent message already queued";
   if([...admission.values()].filter(m=>m.priority===message.priority).length>=admissionLimits[message.priority])return "Urgent queue full — message not sent";
   admission.set(message.id,message);
   try{saveAdmission();}catch(error){admission.delete(message.id);console.error("Queue storage failed",error);return "Could not save urgent message";}
@@ -270,7 +278,7 @@ async function flush() {
 }
 const dtnTimer = setInterval(() => void flush(), 5000);
 function validEnvelope(v: any): v is Envelope {
-  return v && isPriority(v.priority) && typeof v.id === "string" && v.id.length <= 128 &&
+  return v && validGroup(v.group) && isPriority(v.priority) && typeof v.id === "string" && v.id.length <= 128 &&
     typeof v.origin === "string" && v.origin.length <= 128 &&
     typeof v.sender === "string" && v.sender.length <= 128 &&
     typeof v.text === "string" && v.text.length > 0 && v.text.length <= 4096 &&
@@ -410,9 +418,11 @@ wss.on("connection", (socket) => {
   );
 
 
+  socket.send(JSON.stringify({type:"groups",groups:[...groups]}));
   socket.send(snapshot());
   for(const row of outcomes.values())socket.send(JSON.stringify({type:"admission-status",...row}));
   for (const message of history.values()) {
+    if(!groups.has(message.group??GENERAL))continue;
     socket.send(JSON.stringify({ type: "message", message }));
   }
 
@@ -420,6 +430,23 @@ socket.on("message", async (raw) => {
   try {
     const payload = JSON.parse(raw.toString());
 
+    if(payload.type==="group-command"){
+      const id=payload.group;
+      if(!validGroup(id)||!["join","leave"].includes(payload.action)){socket.send(JSON.stringify({type:"publish-rejected",reason:"Invalid incident ID"}));return;}
+      const wasMember=groups.has(id);
+      if(payload.action==="join"){
+        if(!wasMember&&groups.size>=32){socket.send(JSON.stringify({type:"publish-rejected",reason:"Incident membership limit reached"}));return;}
+        groups.add(id);
+      }else{
+        if(id===GENERAL){socket.send(JSON.stringify({type:"publish-rejected",reason:"General is always available"}));return;}
+        groups.delete(id);
+      }
+      try{saveGroups();}catch(e){if(wasMember)groups.add(id);else groups.delete(id);throw e;}
+      sendGroups();
+      if(payload.action==="join")for(const message of history.values())if(message.group===id)for(const client of wss.clients)if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify({type:"message",message}));
+      void announceTopology();
+      return;
+    }
     if (payload.type === "lab-command") {
       if (!labMode) return;
       const reply = (ok: boolean, error?: string) => socket.send(JSON.stringify({ type: "lab-result", requestId: payload.requestId, ok, error }));
@@ -443,6 +470,8 @@ socket.on("message", async (raw) => {
     }
 
     const incoming = payload.message;
+    const group=incoming.group??GENERAL;
+    if(!validGroup(group)||!groups.has(group)){socket.send(JSON.stringify({type:"publish-rejected",id:incoming.id,reason:"Join the incident before sending"}));return;}
     const priority: Priority = incoming.priority === undefined ? "normal" : incoming.priority;
     if (!isPriority(priority)) { security.invalid++; return; }
     const limits = policy[priority];
@@ -464,7 +493,7 @@ socket.on("message", async (raw) => {
     }
 
     const maxHops = incoming.maxHops ?? 3;
-    const envelope: Envelope = { ...message, sender: String(message.sender).slice(0,128), origin: self, hop: 0, maxHops, priority, expiresAt: Date.now() + 30 * 60000 };
+    const envelope: Envelope = { ...message, sender: String(message.sender).slice(0,128), origin: self, hop: 0, maxHops, priority, group, expiresAt: Date.now() + 30 * 60000 };
     if (!validEnvelope(envelope)) { security.invalid++; return; }
     await signEnvelope(envelope);
     if(admission.has(envelope.id)){publishStatus(admission.get(envelope.id)!,"queued");return;}
@@ -499,7 +528,7 @@ pubsub.addEventListener("message", (event) => {
           ["published","received","hop-limit","send-failed","acknowledged"].includes(v.kind) &&
           Number.isInteger(v.hop) && Number.isInteger(v.maxHops) && v.hop >= 0 && v.hop <= v.maxHops && v.maxHops <= 8 &&
           (v.from === undefined || (typeof v.from === "string" && v.from.length <= 128))) {
-        recordTrace({ id: v.id, origin: v.origin, observer: event.detail.from.toString(), kind: v.kind, timestamp: Date.now(), from: v.from, hop: v.hop, maxHops: v.maxHops });
+        recordTrace({ id: v.id, origin: v.origin, observer: event.detail.from.toString(), kind: v.kind, timestamp: Date.now(), from: v.from, hop: v.hop, maxHops: v.maxHops, group:validGroup(v.group)?v.group:undefined });
       }
     } catch { /* malformed trace */ }
     return;
@@ -509,7 +538,7 @@ pubsub.addEventListener("message", (event) => {
       const report = JSON.parse(raw);
       const id = event.detail.from.toString();
       if (id !== self && Array.isArray(report.neighbors) && report.neighbors.length <= 100 && report.neighbors.every((x: unknown) => typeof x === "string" && x.length <= 128)) {
-        if (topology.size < 256 || topology.has(id)) topology.set(id, { id, neighbors: [...new Set<string>(report.neighbors)], observedAt: Date.now() });
+        if (topology.size < 256 || topology.has(id)) topology.set(id, { id, neighbors: [...new Set<string>(report.neighbors)], groups:Array.isArray(report.groups)?[...new Set<string>(report.groups.filter(validGroup).slice(0,32))]:[], observedAt: Date.now() });
         broadcastMonitor();
       }
     } catch { /* malformed telemetry */ }

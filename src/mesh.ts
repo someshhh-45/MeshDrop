@@ -7,6 +7,7 @@ export type MeshMessage = {
   timestamp: number;
   maxHops?: number;
   priority?: Priority;
+  group?: string;
 };
 
 export type MessageListener = (message: MeshMessage) => void;
@@ -28,11 +29,15 @@ const seenMessageIds = new Set<string>();
 const receivedMessages = new Map<string, MeshMessage>();
 const requestedPort = new URLSearchParams(window.location.search).get("bridge") ?? "8787";
 export const bridgePort = /^\d{4,5}$/.test(requestedPort) && Number(requestedPort) >= 1024 && Number(requestedPort) <= 65535 ? requestedPort : "8787";
-export type MonitorSnapshot = { security?: { verified: number; invalid: number; duplicates: number; rateLimited: number; capacityRejected: number; priorityRejected?: Record<Priority,number> }; dtn?: { queued?: {important:number;sos:number}; queueExpired?:number; stored: number; priorityStored?: Record<Priority,number>; relayable: number; sentLinks: number; pendingLinks?: number; expired: number }; nodes: { id: string; neighbors: string[]; observedAt: number }[]; activity: { id: string; origin: string; observer: string; kind: string; timestamp: number; from?: string; hop?: number; maxHops?: number }[] };
-export type AdmissionStatus = {id:string;priority:Priority;state:string;at:number;text?:string};
+export type MonitorSnapshot = { security?: { verified: number; invalid: number; duplicates: number; rateLimited: number; capacityRejected: number; priorityRejected?: Record<Priority,number> }; dtn?: { queued?: {important:number;sos:number}; queueExpired?:number; stored: number; priorityStored?: Record<Priority,number>; relayable: number; sentLinks: number; pendingLinks?: number; expired: number }; nodes: { id: string; neighbors: string[]; groups?:string[]; observedAt: number }[]; activity: { id: string; origin: string; observer: string; kind: string; timestamp: number; from?: string; hop?: number; maxHops?: number; group?:string }[] };
+export type AdmissionStatus = {id:string;priority:Priority;group?:string;state:string;at:number;text?:string};
 const admissionStatuses=new Map<string,AdmissionStatus>();
 const admissionListeners=new Set<(rows:AdmissionStatus[])=>void>();
 export function subscribeToAdmission(listener:(rows:AdmissionStatus[])=>void){admissionListeners.add(listener);listener([...admissionStatuses.values()]);connectToBridge();return()=>{admissionListeners.delete(listener);};}
+let memberships=["general"];
+const groupListeners=new Set<(groups:string[])=>void>();
+export function subscribeToGroups(listener:(groups:string[])=>void){groupListeners.add(listener);listener(memberships);connectToBridge();return()=>{groupListeners.delete(listener);};}
+export function changeGroup(action:"join"|"leave",group:string){if(socket?.readyState!==WebSocket.OPEN){window.dispatchEvent(new CustomEvent("meshdrop-rejected",{detail:"Bridge offline"}));return;}socket.send(JSON.stringify({type:"group-command",action,group}));}
 let monitor: MonitorSnapshot = { nodes: [], activity: [] };
 const monitorListeners = new Set<(value: MonitorSnapshot) => void>();
 export function subscribeToMonitor(listener: (value: MonitorSnapshot) => void) {
@@ -167,12 +172,15 @@ function connectToBridge() {
         reason?: string;
         id?: string;
         priority?: Priority;
+        group?:string;
+        groups?:string[];
         state?:string;
         at?:number;
         text?:string;
       };
 
-      if(data.type==="admission-status"&&data.id&&data.priority&&data.state&&typeof data.at==="number"){admissionStatuses.set(data.id,{id:data.id,priority:data.priority,state:data.state,at:data.at,text:data.text});if(admissionStatuses.size>100)admissionStatuses.delete(admissionStatuses.keys().next().value!);for(const listener of admissionListeners)listener([...admissionStatuses.values()]);}
+      if(data.type==="groups"&&Array.isArray(data.groups)){memberships=data.groups;for(const listener of groupListeners)listener(memberships);}
+      if(data.type==="admission-status"&&data.id&&data.priority&&data.state&&typeof data.at==="number"){admissionStatuses.set(data.id,{id:data.id,priority:data.priority,group:data.group,state:data.state,at:data.at,text:data.text});if(admissionStatuses.size>100)admissionStatuses.delete(admissionStatuses.keys().next().value!);for(const listener of admissionListeners)listener([...admissionStatuses.values()]);}
       if (data.type === "publish-rejected") window.dispatchEvent(new CustomEvent("meshdrop-rejected",{detail:data.reason ?? "Message rejected"}));
       if (data.type === "monitor" && Array.isArray(data.nodes) && Array.isArray(data.activity)) setMonitor({nodes: data.nodes, activity: data.activity, dtn: data.dtn, security: data.security});
       if (
@@ -263,6 +271,7 @@ export function publishLocalMessage(
   text: string,
   maxHops = 3,
   priority: Priority = "normal",
+  group = "general",
 ): MeshMessage {
   const message: MeshMessage = {
     id: crypto.randomUUID(),
@@ -271,6 +280,7 @@ export function publishLocalMessage(
     timestamp: Date.now(),
     maxHops,
     priority,
+    group,
   };
 
   // Display immediately and publish through the bridge.

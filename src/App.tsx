@@ -5,6 +5,8 @@ import {
   publishLocalMessage,
   subscribeToMessages,
   subscribeToAdmission,
+  subscribeToGroups,
+  changeGroup,
   type AdmissionStatus,
   subscribeToNetworkStatus,
   subscribeToPeerCount,
@@ -34,6 +36,11 @@ export default function App() {
 function PeerView() {
   const [messages, setMessages] = useState<MeshMessage[]>([]);
   const [draft, setDraft] = useState("");
+  const [groups,setGroups]=useState(["general"]);
+  const [activeGroup,setActiveGroup]=useState("general");
+  const [groupInput,setGroupInput]=useState("");
+  useEffect(()=>subscribeToGroups(next=>{setGroups(next);setActiveGroup(old=>next.includes(old)?old:"general");}),[]);
+  const visible=messages.filter(m=>(m.group??"general")===activeGroup&&groups.includes(activeGroup));
   const [admission,setAdmission]=useState<AdmissionStatus[]>([]);
   useEffect(()=>subscribeToAdmission(setAdmission),[]);
   const [rejection, setRejection] = useState("");
@@ -78,6 +85,7 @@ function PeerView() {
       text,
       maxHops,
       priority,
+      activeGroup,
     );
 
     setDraft("");
@@ -115,6 +123,12 @@ function PeerView() {
             </div>
           </div>
 
+          <p className="eyebrow section-label">INCIDENTS</p>
+          <div className="monitor-list">{groups.map(id=><button key={id} className="peer-row" onClick={()=>setActiveGroup(id)}>{id===activeGroup?"● ":""}{id}</button>)}</div>
+          <input aria-label="Incident ID" placeholder="Incident ID (e.g. flood-demo)" value={groupInput} onChange={e=>setGroupInput(e.target.value)}/>
+          <button type="button" className="send-button" onClick={()=>{const id=groupInput.trim().toLowerCase();if(id){changeGroup("join",id);setGroupInput("");}}}>Create / Join incident</button>
+          <button type="button" disabled={activeGroup==="general"} onClick={()=>changeGroup("leave",activeGroup)}>Leave selected incident</button>
+          <p className="sidebar-note">Share the incident ID offline. Groups filter chat; they are not private.</p>
           <p className="eyebrow section-label">NETWORK</p>
           <a className="view-link" href={`/admin?bridge=${bridgePort}`}>Open monitoring view ↗</a>
 
@@ -155,13 +169,13 @@ function PeerView() {
           <header className="chat-header">
             <div className="avatar">✳</div>
             <div>
-              <h2>Emergency channel</h2>
+              <h2>{activeGroup==="general"?"General channel":activeGroup}</h2>
               <p>MESHDROP network conversation</p>
             </div>
           </header>
 
           <div className="messages">
-            {messages.length === 0 ? (
+            {visible.length === 0 ? (
               <div className="empty-state">
                 <div className="empty-icon">⌁</div>
                 <h2>Your channel is ready</h2>
@@ -172,7 +186,7 @@ function PeerView() {
                 </p>
               </div>
             ) : (
-              messages.map((message) => {
+              visible.map((message) => {
                 const emergency = message.priority === "sos";
 
                 return (
@@ -233,7 +247,7 @@ function PeerView() {
             </button>
           </form>
 
-          {admission.some(x=>x.priority!=="normal")&&<section className="sidebar-note"><strong>Urgent outgoing messages</strong>{admission.filter(x=>x.priority!=="normal").slice(-10).reverse().map(x=><p key={x.id}><b>{x.priority.toUpperCase()}</b> · {x.state}<br/>{x.text}</p>)}<p>Queued does not mean delivered. Use official emergency services when available.</p></section>}
+          {admission.some(x=>x.priority!=="normal"&&(x.group??"general")===activeGroup)&&<section className="sidebar-note"><strong>Urgent outgoing messages</strong>{admission.filter(x=>x.priority!=="normal"&&(x.group??"general")===activeGroup).slice(-10).reverse().map(x=><p key={x.id}><b>{x.priority.toUpperCase()}</b> · {x.state}<br/>{x.text}</p>)}<p>Queued does not mean delivered. Use official emergency services when available.</p></section>}
           {rejection && <p role="alert" className="sidebar-note">{rejection}</p>}
           <footer className="chat-footer">
             {networkStatus === "connected"
