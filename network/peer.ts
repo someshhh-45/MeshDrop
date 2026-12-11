@@ -1,4 +1,5 @@
 
+import { eligible, labLocation, nextStage, stages, validScope, type Scope } from "./geo";
 import { createLibp2p } from "libp2p";
 import { generateKeyPair, privateKeyFromProtobuf, privateKeyToProtobuf, publicKeyFromProtobuf, publicKeyToProtobuf } from "@libp2p/crypto/keys";
 import { mdns } from "@libp2p/mdns";
@@ -18,7 +19,7 @@ const labMode = process.env.MESH_LAB === "1";
 const labPort = Number(process.env.MESH_BRIDGE_PORT ?? 8787);
 if (labMode && ![8787,8788,8789,8790].includes(labPort)) throw new Error("Lab bridge must be 8787–8790");
 const protocol = "/meshdrop/chat/1.0.0";
-const relayProtocol = "/meshdrop/bounded/5.0.0";
+const relayProtocol = "/meshdrop/bounded/6.0.0";
 const traceTopic = "meshdrop/trace/1.0.0";
 
 const encoder = new TextEncoder();
@@ -78,7 +79,7 @@ const groupFile=join(directory,"incidents.json");
 try{const rows=JSON.parse(readFileSync(groupFile,"utf8"));if(!Array.isArray(rows))throw Error("Invalid incidents");for(const id of rows.slice(0,32))if(validGroup(id))groups.add(id);}catch(e){if((e as NodeJS.ErrnoException).code!=="ENOENT")throw e;}
 function saveGroups(){writeFileSync(groupFile+".tmp",JSON.stringify([...groups]),{mode:0o600});renameSync(groupFile+".tmp",groupFile);}
 function sendGroups(){for(const client of wss.clients)if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify({type:"groups",groups:[...groups]}));}
-type ChatMessage = { id: string; sender: string; text: string; timestamp: number; maxHops?: number; priority?: Priority; group?: string };
+type ChatMessage = { id: string; sender: string; text: string; timestamp: number; maxHops?: number; priority?: Priority; group?: string; scope?: Scope };
 type Envelope = ChatMessage & { origin: string; hop: number; maxHops: number; expiresAt: number; priority: Priority; group: string; publicKey?: string; signature?: string };
 const history = new Map<string, ChatMessage>();
 function deliverToBrowsers(message: ChatMessage) {
@@ -97,7 +98,7 @@ function deliverToBrowsers(message: ChatMessage) {
   console.log(`[bridge:${bridgePort}] Message ${message.id} sent to ${count} browser(s)`);
 }
 
-const topology = new Map<string, { id: string; neighbors: string[]; groups: string[]; observedAt: number }>();
+const topology = new Map<string, { id: string; neighbors: string[]; groups: string[]; labPort?: number; observedAt: number }>();
 type Trace = { id: string; origin: string; observer: string; kind: string; timestamp: number; from?: string; hop?: number; maxHops?: number; group?: string };
 const activity: Trace[] = [];
 const self = peer.peerId.toString();
@@ -116,7 +117,7 @@ function allow(key: string, capacity: number, perMinute: number, countRejection 
   return true;
 }
 function signedBytes(m: Envelope) {
-  return encoder.encode(JSON.stringify(["meshdrop-v5",m.id,m.origin,m.sender,m.text,m.timestamp,m.expiresAt,m.maxHops,m.priority,m.group]));
+  return encoder.encode(JSON.stringify(["meshdrop-v6",m.id,m.origin,m.sender,m.text,m.timestamp,m.expiresAt,m.maxHops,m.priority,m.group,m.scope??null]));
 }
 async function signEnvelope(m: Envelope) {
   m.publicKey = Buffer.from(publicKeyToProtobuf(identity.publicKey)).toString("base64");
@@ -143,9 +144,10 @@ function base58(bytes: Uint8Array) {
 }
 
 function updateTopology() {
-  topology.set(self, { id: self, neighbors: peer.getPeers().map(p => p.toString()), groups:[...groups], observedAt: Date.now() });
+  topology.set(self, { id: self, neighbors: peer.getPeers().map(p => p.toString()), groups:[...groups], labPort:labMode?labPort:undefined, observedAt: Date.now() });
   for (const [id, row] of topology) if (Date.now() - row.observedAt > 20000) topology.delete(id);
 }
+function locationForPeer(id:string){const row=topology.get(id);return labMode&&row&&Date.now()-row.observedAt<=20000&&row.labPort!==undefined?labLocation(row.labPort):undefined;}
 function snapshot() {
   updateTopology();
   return JSON.stringify({ type: "monitor", nodes: [...topology.values()], activity, dtn: dtnStats(), security });
@@ -169,7 +171,7 @@ pubsub.subscribe(traceTopic);
 
 type Stored = { message: Envelope; previous?: string; sent: string[]; ackVersion?: number };
 const store = new Map<string, Stored>();
-const file = join(directory, "incident-messages.json");
+const file = join(directory, "geo-messages.json");
 const keyOf = (m: Envelope) => m.origin + ":" + m.id;
 let expiredCount = 0;
 function persist() {
@@ -200,7 +202,7 @@ try {
 }
 // A separate, bounded admission queue; entries have not entered the mesh yet.
 const admission = new Map<string, Envelope>();
-const admissionFile = join(directory,"incident-urgent-queue.json");
+const admissionFile = join(directory,"geo-urgent-queue.json");
 const admissionLimits = { important: 20, sos: 10 } as const;
 const outcomes = new Map<string, { id: string; priority: Priority; state: string; at: number; text?: string }>();
 let queueExpired = 0;
@@ -277,8 +279,31 @@ async function flush() {
   finally { flushing = false; }
 }
 const dtnTimer = setInterval(() => void flush(), 5000);
+type Search = { root:string; text:string; started:number; stage:number; paused:boolean };
+const searches=new Map<string,Search>();
+function publishSearch(s:Search){for(const client of wss.clients)if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify({type:"geo-search",...s}));}
+async function sendStage(s:Search, stage:number){
+  const center=labLocation(labPort);
+  if(!labMode||!center||s.paused)return false;
+  const scope:Scope={root:s.root,center,stage,kind:"request",requester:self};
+  const message:Envelope={id:s.root+"-"+stage,origin:self,sender:"Lab help request",text:s.text,timestamp:s.started,expiresAt:s.started+30*60000,maxHops:stages[stage].hops,hop:0,priority:"sos",group:GENERAL,scope};
+  await signEnvelope(message);
+  if(!(await accept(message)))return false;
+  s.stage=stage;publishSearch(s);return true;
+}
+let expanding=false;
+async function expandSearches(){
+  if(expanding)return;
+  expanding=true;
+  try{for(const s of searches.values()){
+    if(Date.now()-s.started>=30*60000){searches.delete(s.root);continue;}
+    const next=nextStage(s.stage,Date.now()-s.started,s.paused);
+    if(next!==undefined)await sendStage(s,next);
+  }}catch(error){console.error("Geographic expansion failed",error);}finally{expanding=false;}
+}
+const geoTimer=setInterval(()=>void expandSearches(),1000);
 function validEnvelope(v: any): v is Envelope {
-  return v && validGroup(v.group) && isPriority(v.priority) && typeof v.id === "string" && v.id.length <= 128 &&
+  return v && (v.scope===undefined || (validScope(v.scope)&&v.maxHops===stages[v.scope.stage].hops&&(v.scope.kind!=="request"||v.origin===v.scope.requester))) && validGroup(v.group) && isPriority(v.priority) && typeof v.id === "string" && v.id.length <= 128 &&
     typeof v.origin === "string" && v.origin.length <= 128 &&
     typeof v.sender === "string" && v.sender.length <= 128 &&
     typeof v.text === "string" && v.text.length > 0 && v.text.length <= 4096 &&
@@ -288,12 +313,14 @@ function validEnvelope(v: any): v is Envelope {
     Number.isInteger(v.hop) && v.hop >= 0 && v.hop <= v.maxHops;
 }
 async function forward(message: Envelope, previous?: string) {
+  if(message.scope&&(!labMode||!eligible(message.scope,labLocation(labPort))))return;
   if (message.hop >= message.maxHops || message.expiresAt <= Date.now()) return;
   const row = store.get(keyOf(message));
   if (!row) return;
   const next = { ...message, hop: message.hop + 1 };
   await Promise.allSettled(peer.getPeers().filter(p => p.toString() !== previous && p.toString() !== message.origin && !row.sent.includes(p.toString())).map(async target => {
     const id = target.toString();
+    if(message.scope&&!eligible(message.scope,locationForPeer(id)))return;
     const flight = keyOf(message) + ":" + id;
     if (inFlight.has(flight)) return;
     inFlight.add(flight);
@@ -334,7 +361,7 @@ async function forward(message: Envelope, previous?: string) {
   }));
 }
 async function accept(message: Envelope, previous?: string) {
-  if (!validEnvelope(message)) { security.invalid++; return false; }
+  if (!validEnvelope(message) || (message.scope&&(!labMode||!eligible(message.scope,labLocation(labPort))))) { security.invalid++; return false; }
   if (!(await verifyEnvelope(message))) { security.invalid++; return false; }
   prune();
   const key = keyOf(message);
@@ -348,6 +375,7 @@ async function accept(message: Envelope, previous?: string) {
   store.set(key, { message, previous, sent: [], ackVersion: 3 });
   try { persist(); } catch (error) { store.delete(key); console.error("DTN storage failed:",error); return false; }
   security.verified++;
+  if(message.scope?.kind==="offer"&&message.scope.requester===self){const search=searches.get(message.scope.root);if(search&&message.origin!==self){search.paused=true;publishSearch(search);}}
   deliverToBrowsers(message);
   observe(message.id, message.origin, previous ? "received" : "published", previous, message.hop, message.maxHops);
   if (message.hop === message.maxHops) observe(message.id, message.origin, "hop-limit", previous, message.hop, message.maxHops);
@@ -451,7 +479,22 @@ socket.on("message", async (raw) => {
       if (!labMode) return;
       const reply = (ok: boolean, error?: string) => socket.send(JSON.stringify({ type: "lab-result", requestId: payload.requestId, ok, error }));
       try {
-        if (payload.action === "reset") {
+        if(payload.action==="geo-start"){
+          if(typeof payload.root!=="string"||!/^[a-zA-Z0-9-]{1,64}$/.test(payload.root)||searches.size>=10||searches.has(payload.root))throw Error("Invalid or full search");
+          if(!allow("local:sos",policy.sos.burst,policy.sos.refill))throw Error("SOS rate limit exceeded");
+          const s:Search={root:payload.root,text:"Lab geographic assistance request",started:Date.now(),stage:0,paused:false};
+          searches.set(s.root,s);
+          if(!(await sendStage(s,0))){searches.delete(s.root);throw Error("Could not store search");}
+        }else if(payload.action==="geo-offer"){
+          const row=[...store.values()].filter(r=>r.message.scope?.root===payload.root&&r.message.scope.kind==="request").sort((a,b)=>b.message.scope!.stage-a.message.scope!.stage)[0];
+          if(!row||!row.message.scope||row.message.origin===self)throw Error("No received request");
+          if(!allow("local:sos",policy.sos.burst,policy.sos.refill))throw Error("SOS rate limit exceeded");
+          const scope:Scope={...row.message.scope,kind:"offer"};
+          const message:Envelope={id:randomUUID(),origin:self,sender:"Lab volunteer",text:"Lab assistance offer",timestamp:Date.now(),expiresAt:row.message.expiresAt,maxHops:stages[scope.stage].hops,hop:0,priority:"sos",group:GENERAL,scope};
+          await signEnvelope(message);if(!(await accept(message)))throw Error("Could not store offer");
+        }else if(payload.action==="geo-stop"){
+          const s=searches.get(payload.root);if(!s)throw Error("Unknown search");s.paused=true;publishSearch(s);
+        }else if (payload.action === "reset") {
           await Promise.all(peer.getPeers().map(id => peer.hangUp(id)));
         } else if (payload.action === "connect" && [8787,8788,8789,8790].includes(payload.port) && payload.port !== bridgePort) {
           await peer.dial(multiaddr(`/ip4/127.0.0.1/tcp/${payload.port+1000}`), { signal: AbortSignal.timeout(8000) });
@@ -538,7 +581,7 @@ pubsub.addEventListener("message", (event) => {
       const report = JSON.parse(raw);
       const id = event.detail.from.toString();
       if (id !== self && Array.isArray(report.neighbors) && report.neighbors.length <= 100 && report.neighbors.every((x: unknown) => typeof x === "string" && x.length <= 128)) {
-        if (topology.size < 256 || topology.has(id)) topology.set(id, { id, neighbors: [...new Set<string>(report.neighbors)], groups:Array.isArray(report.groups)?[...new Set<string>(report.groups.filter(validGroup).slice(0,32))]:[], observedAt: Date.now() });
+        if (topology.size < 256 || topology.has(id)) topology.set(id, { id, neighbors: [...new Set<string>(report.neighbors)], groups:Array.isArray(report.groups)?[...new Set<string>(report.groups.filter(validGroup).slice(0,32))]:[], labPort:labMode&&labLocation(report.labPort)?report.labPort:undefined, observedAt: Date.now() });
         broadcastMonitor();
       }
     } catch { /* malformed telemetry */ }
@@ -643,6 +686,7 @@ process.on("SIGINT", async () => {
   clearInterval(monitorTimer);
   clearInterval(dtnTimer);
   clearInterval(admissionTimer);
+  clearInterval(geoTimer);
   wss.close();
   await peer.stop();
   process.exit(0);

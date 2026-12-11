@@ -9,7 +9,8 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "peer": "tsx network/peer.ts",
-    "lab": "node scripts/lab.mjs"
+    "lab": "node scripts/lab.mjs",
+    "test:geo": "tsx --test network/geo.test.ts"
   },
   "dependencies": {
     "@chainsafe/libp2p-gossipsub": "^14.1.2",
