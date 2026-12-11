@@ -22,6 +22,8 @@ const peerCountListeners = new Set<PeerCountListener>();
 
 const pendingMessages: MeshMessage[] = [];
 const seenMessageIds = new Set<string>();
+const receivedMessages = new Map<string, MeshMessage>();
+export const bridgePort = new URLSearchParams(window.location.search).get("bridge") === "8788" ? "8788" : "8787";
 
 let socket: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -50,6 +52,8 @@ function notifyListeners(message: MeshMessage) {
   if (seenMessageIds.has(message.id)) return;
 
   seenMessageIds.add(message.id);
+  receivedMessages.set(message.id, message);
+  if (receivedMessages.size > 500) receivedMessages.delete(receivedMessages.keys().next().value!);
 
   for (const listener of listeners) {
     listener(message);
@@ -93,9 +97,6 @@ function connectToBridge() {
 
   setNetworkStatus("connecting");
 
-  const params = new URLSearchParams(window.location.search);
-  const requestedPort = params.get("bridge");
-  const bridgePort = requestedPort === "8788" ? "8788" : "8787";
 
   const connection = new WebSocket(
     `ws://127.0.0.1:${bridgePort}`,
@@ -155,6 +156,7 @@ function connectToBridge() {
         typeof data.message.text === "string" &&
         typeof data.message.timestamp === "number"
       ) {
+        console.debug(`[bridge:${bridgePort}] Received message`, data.message.id);
         notifyListeners(data.message);
       }
     } catch (error) {
@@ -189,6 +191,7 @@ export function subscribeToMessages(
   listener: MessageListener,
 ): () => void {
   listeners.add(listener);
+  for (const message of receivedMessages.values()) listener(message);
   connectToBridge();
 
   return () => {

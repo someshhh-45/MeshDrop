@@ -42,6 +42,23 @@ const wss = new WebSocketServer({
 });
 
 
+type ChatMessage = { id: string; sender: string; text: string; timestamp: number };
+const history = new Map<string, ChatMessage>();
+function deliverToBrowsers(message: ChatMessage) {
+  if (history.has(message.id)) return;
+  history.set(message.id, message);
+  if (history.size > 500) history.delete(history.keys().next().value!);
+  const payload = JSON.stringify({ type: "message", message });
+  let count = 0;
+  for (const client of wss.clients) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(payload);
+      count++;
+    }
+  }
+  console.log(`[bridge:${bridgePort}] Message ${message.id} sent to ${count} browser(s)`);
+}
+
 function broadcastPeerStatus() {
   const payload = JSON.stringify({
     type: "peer-status",
@@ -59,7 +76,7 @@ function broadcastPeerStatus() {
 
 
 wss.on("connection", (socket) => {
-  console.log("Browser connected to MESHDROP bridge.");
+  console.log(`[bridge:${bridgePort}] Browser connected; replaying ${history.size} message(s)`);
 
   socket.send(
     JSON.stringify({
@@ -71,7 +88,10 @@ wss.on("connection", (socket) => {
   );
 
 
-  
+  for (const message of history.values()) {
+    socket.send(JSON.stringify({ type: "message", message }));
+  }
+
 socket.on("message", async (raw) => {
   try {
     const payload = JSON.parse(raw.toString());
@@ -119,6 +139,7 @@ socket.on("message", async (raw) => {
       encoder.encode(JSON.stringify(message)),
     );
 
+    deliverToBrowsers(message);
     console.log("Browser message published:", message.text);
   } catch (error) {
     console.error("WebSocket publish failed:", error);
@@ -151,19 +172,16 @@ pubsub.addEventListener("message", (event) => {
   console.log(
     "\nBroadcast received from",
     event.detail.from.toString(),
-    message.text,
+    message?.text,
   );
 
-  for (const client of wss.clients) {
-    if (client.readyState === WebSocket.OPEN) {
-      client.send(
-        JSON.stringify({
-          type: "message",
-          message,
-        }),
-      );
-    }
-  }
+  if (!message || typeof message.text !== "string") return;
+  deliverToBrowsers({
+    id: typeof message.id === "string" ? message.id : randomUUID(),
+    sender: typeof message.sender === "string" ? message.sender : event.detail.from.toString(),
+    text: message.text,
+    timestamp: typeof message.timestamp === "number" && Number.isFinite(message.timestamp) ? message.timestamp : Date.now(),
+  });
 });
 
 pubsub.subscribe(topic);

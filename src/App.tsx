@@ -1,6 +1,7 @@
 
 import { useEffect, useState } from "react";
 import {
+  bridgePort,
   publishLocalMessage,
   subscribeToMessages,
   subscribeToNetworkStatus,
@@ -95,7 +96,7 @@ export default function App() {
             <div className="avatar">M</div>
             <div>
               <strong>{DEVICE_NAME}</strong>
-              <p>This browser session</p>
+              <p>Bridge port: {bridgePort}</p>
             </div>
           </div>
 
