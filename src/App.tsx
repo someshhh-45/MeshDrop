@@ -32,6 +32,7 @@ export default function App() {
 function PeerView() {
   const [messages, setMessages] = useState<MeshMessage[]>([]);
   const [draft, setDraft] = useState("");
+  const [maxHops, setMaxHops] = useState(3);
   const [networkStatus, setNetworkStatus] =
     useState<NetworkStatus>("disconnected");
   const [peerCount, setPeerCount] = useState(0);
@@ -68,6 +69,7 @@ function PeerView() {
     publishLocalMessage(
       DEVICE_NAME,
       emergency ? `🚨 EMERGENCY: ${text}` : text,
+      maxHops,
     );
 
     setDraft("");
@@ -198,7 +200,9 @@ function PeerView() {
               sendMessage();
             }}
           >
+            <label>Max hops <select value={maxHops} onChange={e=>setMaxHops(Number(e.target.value))}>{[1,2,3,4,5,6,7,8].map(n=><option key={n}>{n}</option>)}</select></label>
             <input
+              maxLength={4096}
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               placeholder="Write a message..."

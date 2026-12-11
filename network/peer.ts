@@ -12,6 +12,8 @@ import { multiaddr } from "@multiformats/multiaddr";
 
 const targetAddress = process.argv[2];
 const protocol = "/meshdrop/chat/1.0.0";
+const relayProtocol = "/meshdrop/bounded/1.0.0";
+const traceTopic = "meshdrop/trace/1.0.0";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -45,7 +47,8 @@ const wss = new WebSocketServer({
 });
 
 
-type ChatMessage = { id: string; sender: string; text: string; timestamp: number };
+type ChatMessage = { id: string; sender: string; text: string; timestamp: number; maxHops?: number };
+type Envelope = ChatMessage & { origin: string; hop: number; maxHops: number; expiresAt: number };
 const history = new Map<string, ChatMessage>();
 function deliverToBrowsers(message: ChatMessage) {
   if (history.has(message.id)) return;
@@ -63,7 +66,8 @@ function deliverToBrowsers(message: ChatMessage) {
 }
 
 const topology = new Map<string, { id: string; neighbors: string[]; observedAt: number }>();
-const activity: { id: string; origin: string; observer: string; kind: string; timestamp: number }[] = [];
+type Trace = { id: string; origin: string; observer: string; kind: string; timestamp: number; from?: string; hop?: number; maxHops?: number };
+const activity: Trace[] = [];
 const self = peer.peerId.toString();
 function updateTopology() {
   topology.set(self, { id: self, neighbors: peer.getPeers().map(p => p.toString()), observedAt: Date.now() });
@@ -77,11 +81,69 @@ function broadcastMonitor() {
   const data = snapshot();
   for (const client of wss.clients) if (client.readyState === WebSocket.OPEN) client.send(data);
 }
-function observe(id: string, origin: string, kind: string) {
-  activity.unshift({ id, origin, observer: self, kind, timestamp: Date.now() });
-  if (activity.length > 100) activity.pop();
+function recordTrace(row: Trace) {
+  if (activity.some(x => x.id === row.id && x.observer === row.observer && x.kind === row.kind && x.from === row.from && x.hop === row.hop)) return;
+  activity.unshift(row);
+  if (activity.length > 300) activity.pop();
   broadcastMonitor();
 }
+function observe(id: string, origin: string, kind: string, from?: string, hop?: number, maxHops?: number) {
+  const row: Trace = { id, origin, observer: self, kind, timestamp: Date.now(), from, hop, maxHops };
+  recordTrace(row);
+  void pubsub.publish(traceTopic, encoder.encode(JSON.stringify(row))).catch(() => {});
+}
+pubsub.subscribe(traceTopic);
+
+const seen = new Map<string, number>();
+function validEnvelope(v: any): v is Envelope {
+  return v && typeof v.id === "string" && v.id.length <= 128 &&
+    typeof v.origin === "string" && v.origin.length <= 128 &&
+    typeof v.sender === "string" && v.sender.length <= 128 &&
+    typeof v.text === "string" && v.text.length > 0 && v.text.length <= 4096 &&
+    Number.isFinite(v.timestamp) && Number.isFinite(v.expiresAt) &&
+    v.expiresAt > Date.now() && v.expiresAt <= Date.now() + 31 * 60000 &&
+    Number.isInteger(v.maxHops) && v.maxHops >= 1 && v.maxHops <= 8 &&
+    Number.isInteger(v.hop) && v.hop >= 0 && v.hop <= v.maxHops;
+}
+async function forward(message: Envelope, previous?: string) {
+  if (message.hop >= message.maxHops || message.expiresAt <= Date.now()) return;
+  const next = { ...message, hop: message.hop + 1 };
+  await Promise.allSettled(peer.getPeers().filter(p => p.toString() !== previous && p.toString() !== message.origin).map(async target => {
+    try {
+      const stream = await peer.dialProtocol(target, relayProtocol, { signal: AbortSignal.timeout(5000) });
+      stream.send(encoder.encode(JSON.stringify(next) + "\n"));
+      await stream.close();
+    } catch { observe(message.id, message.origin, "send-failed", target.toString(), next.hop, next.maxHops); }
+  }));
+}
+async function accept(message: Envelope, previous?: string) {
+  if (!validEnvelope(message)) return;
+  for (const [id, expiry] of seen) if (expiry <= Date.now()) seen.delete(id);
+  const key = message.origin + ":" + message.id;
+  if (seen.has(key) || seen.size >= 10000) return;
+  seen.set(key, message.expiresAt);
+  deliverToBrowsers(message);
+  observe(message.id, message.origin, previous ? "received" : "published", previous, message.hop, message.maxHops);
+  if (message.hop === message.maxHops) observe(message.id, message.origin, "hop-limit", previous, message.hop, message.maxHops);
+  else await forward(message, previous);
+}
+await peer.handle(relayProtocol, async (stream, connection) => {
+  let buffer = "";
+  const decode = new TextDecoder();
+  const previous = connection.remotePeer.toString();
+  stream.addEventListener("message", event => {
+    buffer += decode.decode(event.data.subarray(), { stream: true });
+    if (buffer.length > 24000) { buffer = ""; void stream.close().catch(() => {}); return; }
+    const end = buffer.indexOf("\n");
+    if (end < 0) return;
+    const frame = buffer.slice(0, end);
+    buffer = "";
+    try {
+      const value = JSON.parse(frame);
+      if (validEnvelope(value) && value.hop >= 1 && value.origin !== self && (value.hop !== 1 || value.origin === previous)) void accept(value, previous);
+    } catch { /* invalid frame */ }
+  });
+});
 async function announceTopology() {
   updateTopology();
   broadcastMonitor();
@@ -151,30 +213,10 @@ socket.on("message", async (raw) => {
       return;
     }
 
-    const deadline = Date.now() + 10_000;
-
-    while (
-      pubsub.getPeers(topic).length === 0 &&
-      Date.now() < deadline
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-
-    if (pubsub.getPeers(topic).length === 0) {
-      console.warn(
-        "Message not broadcast: no peers subscribed to the topic.",
-      );
-      return;
-    }
-
-    await pubsub.publish(
-      topic,
-      encoder.encode(JSON.stringify(message)),
-    );
-
-    deliverToBrowsers(message);
-    observe(message.id, self, "published");
-    console.log("Browser message published:", message.text);
+    const maxHops = incoming.maxHops ?? 3;
+    const envelope: Envelope = { ...message, sender: String(message.sender).slice(0,128), origin: self, hop: 0, maxHops, expiresAt: Date.now() + 30 * 60000 };
+    if (!validEnvelope(envelope)) return;
+    await accept(envelope);
   } catch (error) {
     console.error("WebSocket publish failed:", error);
   }
@@ -189,6 +231,18 @@ wss.on("listening", () => {
 
 pubsub.addEventListener("message", (event) => {
   const raw = decoder.decode(event.detail.data.subarray());
+  if (event.detail.topic === traceTopic) {
+    try {
+      const v = JSON.parse(raw);
+      if (typeof v.id === "string" && v.id.length <= 128 && typeof v.origin === "string" && v.origin.length <= 128 &&
+          ["published","received","hop-limit","send-failed"].includes(v.kind) &&
+          Number.isInteger(v.hop) && Number.isInteger(v.maxHops) && v.hop >= 0 && v.hop <= v.maxHops && v.maxHops <= 8 &&
+          (v.from === undefined || (typeof v.from === "string" && v.from.length <= 128))) {
+        recordTrace({ id: v.id, origin: v.origin, observer: event.detail.from.toString(), kind: v.kind, timestamp: Date.now(), from: v.from, hop: v.hop, maxHops: v.maxHops });
+      }
+    } catch { /* malformed trace */ }
+    return;
+  }
   if (event.detail.topic === telemetryTopic) {
     try {
       const report = JSON.parse(raw);

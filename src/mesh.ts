@@ -4,6 +4,7 @@ export type MeshMessage = {
   sender: string;
   text: string;
   timestamp: number;
+  maxHops?: number;
 };
 
 export type MessageListener = (message: MeshMessage) => void;
@@ -25,7 +26,7 @@ const seenMessageIds = new Set<string>();
 const receivedMessages = new Map<string, MeshMessage>();
 const requestedPort = new URLSearchParams(window.location.search).get("bridge") ?? "8787";
 export const bridgePort = /^\d{4,5}$/.test(requestedPort) && Number(requestedPort) >= 1024 && Number(requestedPort) <= 65535 ? requestedPort : "8787";
-export type MonitorSnapshot = { nodes: { id: string; neighbors: string[]; observedAt: number }[]; activity: { id: string; origin: string; observer: string; kind: string; timestamp: number }[] };
+export type MonitorSnapshot = { nodes: { id: string; neighbors: string[]; observedAt: number }[]; activity: { id: string; origin: string; observer: string; kind: string; timestamp: number; from?: string; hop?: number; maxHops?: number }[] };
 let monitor: MonitorSnapshot = { nodes: [], activity: [] };
 const monitorListeners = new Set<(value: MonitorSnapshot) => void>();
 export function subscribeToMonitor(listener: (value: MonitorSnapshot) => void) {
@@ -244,12 +245,14 @@ export function subscribeToPeerCount(
 export function publishLocalMessage(
   sender: string,
   text: string,
+  maxHops = 3,
 ): MeshMessage {
   const message: MeshMessage = {
     id: crypto.randomUUID(),
     sender,
     text,
     timestamp: Date.now(),
+    maxHops,
   };
 
   // Display immediately and publish through the bridge.
