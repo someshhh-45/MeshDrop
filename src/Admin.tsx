@@ -1,0 +1,20 @@
+import { useEffect, useState } from "react";
+import { bridgePort, subscribeToMonitor, subscribeToNetworkStatus, type MonitorSnapshot, type NetworkStatus } from "./mesh";
+const short = (id: string) => id.slice(-8);
+export default function Admin() {
+  const [data, setData] = useState<MonitorSnapshot>({ nodes: [], activity: [] });
+  const [status, setStatus] = useState<NetworkStatus>("disconnected");
+  const [selected, select] = useState("");
+  useEffect(() => { const a = subscribeToMonitor(setData); const b = subscribeToNetworkStatus(setStatus); return () => { a(); b(); }; }, []);
+  const nodes = data.nodes;
+  const positions = new Map(nodes.map((n,i) => [n.id, { x: 300 + (nodes.length === 1 ? 0 : 225*Math.cos(i*2*Math.PI/nodes.length)), y: 180 + (nodes.length === 1 ? 0 : 125*Math.sin(i*2*Math.PI/nodes.length)) }]));
+  const edges = nodes.flatMap(n => n.neighbors.filter(id => positions.has(id) && n.id < id && nodes.some(other => other.id === id && other.neighbors.includes(n.id))).map(id => [n.id,id]));
+  const chosen = nodes.find(n => n.id === selected);
+  return <main className="app-shell monitor-shell"><header className="topbar"><div className="brand"><div className="brand-icon">M</div><div><h1>MESHDROP</h1><p>Network monitoring · Local prototype</p></div></div><div className="monitor-nav"><a className="view-link" href={`/peer?bridge=${bridgePort}`}>Peer workspace</a><span className="network-pill">{status} · {bridgePort}</span></div></header>
+  <section className="monitor-main"><h2>Network overview</h2><p className="muted">Live reported topology. This optional observer is not a central server. Only mutually reported links are drawn; disconnected partitions are not visible.</p>
+  <div className="monitor-metrics">{[["Reporting nodes",nodes.length],["Confirmed links",edges.length],["Local publish events",data.activity.filter(a=>a.kind==="published").length],["Local receive events",data.activity.filter(a=>a.kind==="received").length]].map(([label,value])=><div className="monitor-card" key={label}><p>{label}</p><strong>{value}</strong></div>)}</div>
+  <div className="monitor-grid"><section className="monitor-card"><h3>Live topology</h3><svg viewBox="0 0 600 360" role="img" aria-label="Reported peer connections" className="topology-svg">{edges.map(([a,b])=>{const p=positions.get(a)!,q=positions.get(b)!;return <line key={a+b} x1={p.x} y1={p.y} x2={q.x} y2={q.y} stroke="#447b83" strokeWidth="2"/>;})}{nodes.map(n=>{const p=positions.get(n.id)!;return <g key={n.id} onClick={()=>select(n.id)}><circle cx={p.x} cy={p.y} r="21" fill={selected===n.id?"#c9a868":"#173c43"} stroke="#8bf0d2" strokeWidth="2"/><text x={p.x} y={p.y+4} textAnchor="middle" fill="#e8edf5" fontSize="12">P</text><text x={p.x} y={p.y+37} textAnchor="middle" fill="#9db4c6" fontSize="11">{short(n.id)}</text></g>;})}</svg>{!nodes.length&&<p className="muted">Waiting for node telemetry.</p>}<p className="muted">Reports expire after 20 seconds. Click a node to inspect it.</p></section>
+  <section className="monitor-card"><h3>Reporting peers</h3><div className="monitor-list">{nodes.map(n=><button className="peer-row" key={n.id} onClick={()=>select(n.id)}><strong>{short(n.id)}</strong><span>{n.neighbors.length} neighbours</span></button>)}</div>{chosen&&<div className="peer-detail"><p>Peer ID</p><code>{chosen.id}</code><p>Reported neighbours</p>{chosen.neighbors.map(id=><code key={id}>{id}</code>)}</div>}</section></div>
+  <section className="monitor-card"><h3>Local message activity</h3><p className="muted">Metadata only. Publish and receive observations are not end-to-end acknowledgements or complete relay paths.</p><div className="monitor-list">{data.activity.map((a,i)=><div className="event-row" key={a.id+a.kind+i}><span>{a.kind}</span><code>{short(a.origin)} → {short(a.observer)}</code><span>{short(a.id)}</span><time>{new Date(a.timestamp).toLocaleTimeString()}</time></div>)}{!data.activity.length&&<p className="muted">No observed messages yet.</p>}</div></section>
+  <p className="muted">Development monitoring view only; role authorization and private messaging are not implemented.</p></section></main>;
+}

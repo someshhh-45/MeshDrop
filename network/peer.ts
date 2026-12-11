@@ -31,6 +31,7 @@ const peer = await createLibp2p({
 });
 
 const topic = "meshdrop/emergency/1.0.0";
+const telemetryTopic = "meshdrop/topology/1.0.0";
 
 const pubsub = peer.services.pubsub;
 
@@ -60,6 +61,34 @@ function deliverToBrowsers(message: ChatMessage) {
   }
   console.log(`[bridge:${bridgePort}] Message ${message.id} sent to ${count} browser(s)`);
 }
+
+const topology = new Map<string, { id: string; neighbors: string[]; observedAt: number }>();
+const activity: { id: string; origin: string; observer: string; kind: string; timestamp: number }[] = [];
+const self = peer.peerId.toString();
+function updateTopology() {
+  topology.set(self, { id: self, neighbors: peer.getPeers().map(p => p.toString()), observedAt: Date.now() });
+  for (const [id, row] of topology) if (Date.now() - row.observedAt > 20000) topology.delete(id);
+}
+function snapshot() {
+  updateTopology();
+  return JSON.stringify({ type: "monitor", nodes: [...topology.values()], activity });
+}
+function broadcastMonitor() {
+  const data = snapshot();
+  for (const client of wss.clients) if (client.readyState === WebSocket.OPEN) client.send(data);
+}
+function observe(id: string, origin: string, kind: string) {
+  activity.unshift({ id, origin, observer: self, kind, timestamp: Date.now() });
+  if (activity.length > 100) activity.pop();
+  broadcastMonitor();
+}
+async function announceTopology() {
+  updateTopology();
+  broadcastMonitor();
+  try { await pubsub.publish(telemetryTopic, encoder.encode(JSON.stringify(topology.get(self)))); } catch { /* no subscribers yet */ }
+}
+pubsub.subscribe(telemetryTopic);
+const monitorTimer = setInterval(() => void announceTopology(), 4000);
 
 function broadcastPeerStatus() {
   const payload = JSON.stringify({
@@ -91,6 +120,7 @@ wss.on("connection", (socket) => {
   );
 
 
+  socket.send(snapshot());
   for (const message of history.values()) {
     socket.send(JSON.stringify({ type: "message", message }));
   }
@@ -143,6 +173,7 @@ socket.on("message", async (raw) => {
     );
 
     deliverToBrowsers(message);
+    observe(message.id, self, "published");
     console.log("Browser message published:", message.text);
   } catch (error) {
     console.error("WebSocket publish failed:", error);
@@ -158,6 +189,18 @@ wss.on("listening", () => {
 
 pubsub.addEventListener("message", (event) => {
   const raw = decoder.decode(event.detail.data.subarray());
+  if (event.detail.topic === telemetryTopic) {
+    try {
+      const report = JSON.parse(raw);
+      const id = event.detail.from.toString();
+      if (id !== self && Array.isArray(report.neighbors) && report.neighbors.length <= 100 && report.neighbors.every((x: unknown) => typeof x === "string" && x.length <= 128)) {
+        if (topology.size < 256 || topology.has(id)) topology.set(id, { id, neighbors: [...new Set<string>(report.neighbors)], observedAt: Date.now() });
+        broadcastMonitor();
+      }
+    } catch { /* malformed telemetry */ }
+    return;
+  }
+  if (event.detail.topic !== topic) return;
 
   let message;
 
@@ -179,6 +222,7 @@ pubsub.addEventListener("message", (event) => {
   );
 
   if (!message || typeof message.text !== "string") return;
+  if (typeof message.id === "string" && !history.has(message.id)) observe(message.id, event.detail.from.toString(), "received");
   deliverToBrowsers({
     id: typeof message.id === "string" ? message.id : randomUUID(),
     sender: typeof message.sender === "string" ? message.sender : event.detail.from.toString(),
@@ -257,12 +301,14 @@ peer.addEventListener("peer:connect", (event) => {
   console.log("Connected to peer:", event.detail.toString());
 
   broadcastPeerStatus();
+  void announceTopology();
 });
 
 peer.addEventListener("peer:disconnect", (event) => {
   console.log("Disconnected from peer:", event.detail.toString());
 
   broadcastPeerStatus();
+  void announceTopology();
 });
 
 
@@ -313,6 +359,7 @@ if (targetAddress) {
 }
 
 process.on("SIGINT", async () => {
+  clearInterval(monitorTimer);
   wss.close();
   await peer.stop();
   process.exit(0);

@@ -10,6 +10,7 @@ import {
   type NetworkStatus,
 } from "./mesh";
 import "./App.css";
+import Admin from "./Admin";
 
 const DEVICE_NAME = `Peer-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -25,6 +26,10 @@ function statusLabel(status: NetworkStatus) {
 }
 
 export default function App() {
+  return window.location.pathname === "/admin" ? <Admin /> : <PeerView />;
+}
+
+function PeerView() {
   const [messages, setMessages] = useState<MeshMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [networkStatus, setNetworkStatus] =
@@ -75,7 +80,7 @@ export default function App() {
           <div className="brand-icon">M</div>
           <div>
             <h1>MESHDROP</h1>
-            <p>Disaster-resilient messaging</p>
+            <p>Peer workspace · Disaster-resilient messaging</p>
           </div>
         </div>
 
@@ -101,6 +106,7 @@ export default function App() {
           </div>
 
           <p className="eyebrow section-label">NETWORK</p>
+          <a className="view-link" href={`/admin?bridge=${bridgePort}`}>Open monitoring view ↗</a>
 
           <div className="network-info">
             <span className={`status-dot ${networkStatus}`} />

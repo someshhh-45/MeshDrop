@@ -23,7 +23,21 @@ const peerCountListeners = new Set<PeerCountListener>();
 const pendingMessages: MeshMessage[] = [];
 const seenMessageIds = new Set<string>();
 const receivedMessages = new Map<string, MeshMessage>();
-export const bridgePort = new URLSearchParams(window.location.search).get("bridge") === "8788" ? "8788" : "8787";
+const requestedPort = new URLSearchParams(window.location.search).get("bridge") ?? "8787";
+export const bridgePort = /^\d{4,5}$/.test(requestedPort) && Number(requestedPort) >= 1024 && Number(requestedPort) <= 65535 ? requestedPort : "8787";
+export type MonitorSnapshot = { nodes: { id: string; neighbors: string[]; observedAt: number }[]; activity: { id: string; origin: string; observer: string; kind: string; timestamp: number }[] };
+let monitor: MonitorSnapshot = { nodes: [], activity: [] };
+const monitorListeners = new Set<(value: MonitorSnapshot) => void>();
+export function subscribeToMonitor(listener: (value: MonitorSnapshot) => void) {
+  monitorListeners.add(listener);
+  listener(monitor);
+  connectToBridge();
+  return () => { monitorListeners.delete(listener); };
+}
+function setMonitor(value: MonitorSnapshot) {
+  monitor = value;
+  for (const listener of monitorListeners) listener(value);
+}
 
 let socket: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -139,8 +153,11 @@ function connectToBridge() {
         type?: string;
         peerCount?: number;
         message?: MeshMessage;
+        nodes?: MonitorSnapshot["nodes"];
+        activity?: MonitorSnapshot["activity"];
       };
 
+      if (data.type === "monitor" && Array.isArray(data.nodes) && Array.isArray(data.activity)) setMonitor({nodes: data.nodes, activity: data.activity});
       if (
         typeof data.peerCount === "number" &&
         Number.isFinite(data.peerCount)
@@ -172,6 +189,7 @@ function connectToBridge() {
 
     setNetworkStatus("disconnected");
     setPeerCount(0);
+  setMonitor({ nodes: [], activity: [] });
 
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
@@ -253,4 +271,5 @@ export function disconnectFromBridge() {
 
   setNetworkStatus("disconnected");
   setPeerCount(0);
+  setMonitor({ nodes: [], activity: [] });
 }
