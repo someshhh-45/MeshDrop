@@ -1,12 +1,17 @@
 
-import { eligible, labLocation, nextStage, stages, validScope, type Scope } from "./geo";
+import { eligible, labLocation, nextStage, stages, type Scope } from "./geo";
+import { policy, GENERAL, validGroup, isPriority, type Priority } from "./policy";
+import { createRateLimiter } from "./rateLimiter";
+import { writeAtomic, readArray } from "./storage";
+import { validEnvelope, type Envelope, type ChatMessage } from "./message";
+import { signEnvelope, verifyEnvelope } from "./signatures";
 import { createLibp2p } from "libp2p";
-import { generateKeyPair, privateKeyFromProtobuf, privateKeyToProtobuf, publicKeyFromProtobuf, publicKeyToProtobuf } from "@libp2p/crypto/keys";
+import { generateKeyPair, privateKeyFromProtobuf, privateKeyToProtobuf } from "@libp2p/crypto/keys";
 import { mdns } from "@libp2p/mdns";
 import { gossipsub } from "@libp2p/gossipsub";
 import { WebSocketServer, WebSocket } from "ws";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tcp } from "@libp2p/tcp";
 import { noise } from "@libp2p/noise";
@@ -69,18 +74,11 @@ const wss = new WebSocketServer({
 });
 
 
-type Priority = "normal" | "important" | "sos";
-const policy = { normal: { burst: 10, refill: 10, remote: 20, storage: 350, rank: 0 }, important: { burst: 5, refill: 5, remote: 10, storage: 100, rank: 1 }, sos: { burst: 3, refill: 3, remote: 6, storage: 50, rank: 2 } } as const;
-function isPriority(value: unknown): value is Priority { return value === "normal" || value === "important" || value === "sos"; }
-const GENERAL = "general";
-function validGroup(v:unknown):v is string{return typeof v==="string"&&/^[a-z0-9][a-z0-9-]{0,63}$/.test(v);}
 const groups=new Set<string>([GENERAL]);
 const groupFile=join(directory,"incidents.json");
 try{const rows=JSON.parse(readFileSync(groupFile,"utf8"));if(!Array.isArray(rows))throw Error("Invalid incidents");for(const id of rows.slice(0,32))if(validGroup(id))groups.add(id);}catch(e){if((e as NodeJS.ErrnoException).code!=="ENOENT")throw e;}
-function saveGroups(){writeFileSync(groupFile+".tmp",JSON.stringify([...groups]),{mode:0o600});renameSync(groupFile+".tmp",groupFile);}
+function saveGroups(){writeAtomic(groupFile,[...groups]);}
 function sendGroups(){for(const client of wss.clients)if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify({type:"groups",groups:[...groups]}));}
-type ChatMessage = { id: string; sender: string; text: string; timestamp: number; maxHops?: number; priority?: Priority; group?: string; scope?: Scope };
-type Envelope = ChatMessage & { origin: string; hop: number; maxHops: number; expiresAt: number; priority: Priority; group: string; publicKey?: string; signature?: string };
 const history = new Map<string, ChatMessage>();
 function deliverToBrowsers(message: ChatMessage) {
   if (history.has(message.id)) return;
@@ -103,46 +101,12 @@ type Trace = { id: string; origin: string; observer: string; kind: string; times
 const activity: Trace[] = [];
 const self = peer.peerId.toString();
 const security = { verified: 0, invalid: 0, duplicates: 0, rateLimited: 0, capacityRejected: 0, priorityRejected: { normal: 0, important: 0, sos: 0 } };
-const buckets = new Map<string, { tokens: number; time: number }>();
-function allow(key: string, capacity: number, perMinute: number, countRejection = true) {
-  const now = Date.now();
-  if (buckets.size >= 2048 && !buckets.has(key)) {
-    for (const [k,v] of buckets) if (now-v.time>120000) buckets.delete(k);
-    if (buckets.size >= 2048) { if(countRejection) security.rateLimited++; return false; }
-  }
-  const old = buckets.get(key);
-  const tokens = old ? Math.min(capacity, old.tokens+(now-old.time)*perMinute/60000) : capacity;
-  buckets.set(key,{tokens: tokens>=1 ? tokens-1 : tokens,time:now});
-  if (tokens<1) { if(countRejection) security.rateLimited++; return false; }
-  return true;
+const limiter=createRateLimiter();
+function allow(key:string,capacity:number,perMinute:number,countRejection=true){
+  const allowed=limiter.allow(key,capacity,perMinute);
+  if(!allowed&&countRejection)security.rateLimited++;
+  return allowed;
 }
-function signedBytes(m: Envelope) {
-  return encoder.encode(JSON.stringify(["meshdrop-v6",m.id,m.origin,m.sender,m.text,m.timestamp,m.expiresAt,m.maxHops,m.priority,m.group,m.scope??null]));
-}
-async function signEnvelope(m: Envelope) {
-  m.publicKey = Buffer.from(publicKeyToProtobuf(identity.publicKey)).toString("base64");
-  m.signature = Buffer.from(await identity.sign(signedBytes(m))).toString("base64");
-}
-async function verifyEnvelope(m: Envelope) {
-  try {
-    if (typeof m.publicKey !== "string" || m.publicKey.length>128 || typeof m.signature !== "string" || m.signature.length>128) return false;
-    const key = publicKeyFromProtobuf(Buffer.from(m.publicKey,"base64"));
-    if (key.type !== "Ed25519") return false;
-    // Ed25519 peer IDs inline the protobuf public key in an identity multihash.
-    const protobuf = publicKeyToProtobuf(key);
-    const hash = Uint8Array.from([0,protobuf.length,...protobuf]);
-    if (base58(hash) !== m.origin) return false;
-    return await key.verify(signedBytes(m),Buffer.from(m.signature,"base64"));
-  } catch { return false; }
-}
-function base58(bytes: Uint8Array) {
-  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-  let n=0n; for(const byte of bytes) n=(n<<8n)+BigInt(byte);
-  let out=""; while(n>0n){out=alphabet[Number(n%58n)]+out;n/=58n;}
-  for(const byte of bytes){if(byte!==0)break;out="1"+out;}
-  return out;
-}
-
 function updateTopology() {
   topology.set(self, { id: self, neighbors: peer.getPeers().map(p => p.toString()), groups:[...groups], labPort:labMode?labPort:undefined, observedAt: Date.now() });
   for (const [id, row] of topology) if (Date.now() - row.observedAt > 20000) topology.delete(id);
@@ -175,8 +139,7 @@ const file = join(directory, "geo-messages.json");
 const keyOf = (m: Envelope) => m.origin + ":" + m.id;
 let expiredCount = 0;
 function persist() {
-  writeFileSync(file + ".tmp", JSON.stringify([...store.values()]), { mode: 0o600 });
-  renameSync(file + ".tmp", file);
+  writeAtomic(file,[...store.values()]);
 }
 function prune() {
   let changed = false;
@@ -207,8 +170,7 @@ const admissionLimits = { important: 20, sos: 10 } as const;
 const outcomes = new Map<string, { id: string; priority: Priority; state: string; at: number; text?: string }>();
 let queueExpired = 0;
 function saveAdmission() {
-  writeFileSync(admissionFile+".tmp",JSON.stringify([...admission.values()]),{mode:0o600});
-  renameSync(admissionFile+".tmp",admissionFile);
+  writeAtomic(admissionFile,[...admission.values()]);
 }
 function publishStatus(message: Envelope, state: string) {
   const row = {id:message.id,priority:message.priority,group:message.group,state,at:Date.now(),text:message.text};
@@ -281,37 +243,34 @@ async function flush() {
 const dtnTimer = setInterval(() => void flush(), 5000);
 type Search = { root:string; text:string; started:number; stage:number; paused:boolean };
 const searches=new Map<string,Search>();
+const searchFile=join(directory,"geo-searches.json");
+function saveSearches(){writeAtomic(searchFile,[...searches.values()]);}
+for(const value of readArray(searchFile).slice(0,10)){
+  if(!labMode||!value||typeof value!=="object")continue;
+  const s=value as Search;
+  if(typeof s.root==="string"&&/^[a-zA-Z0-9-]{1,64}$/.test(s.root)&&typeof s.text==="string"&&s.text.length<=4096&&Number.isFinite(s.started)&&s.started<=Date.now()&&Date.now()-s.started<30*60000&&Number.isInteger(s.stage)&&s.stage>=0&&s.stage<stages.length&&typeof s.paused==="boolean")searches.set(s.root,s);
+}
 function publishSearch(s:Search){for(const client of wss.clients)if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify({type:"geo-search",...s}));}
 async function sendStage(s:Search, stage:number){
   const center=labLocation(labPort);
   if(!labMode||!center||s.paused)return false;
   const scope:Scope={root:s.root,center,stage,kind:"request",requester:self};
   const message:Envelope={id:s.root+"-"+stage,origin:self,sender:"Lab help request",text:s.text,timestamp:s.started,expiresAt:s.started+30*60000,maxHops:stages[stage].hops,hop:0,priority:"sos",group:GENERAL,scope};
-  await signEnvelope(message);
+  await signEnvelope(message,identity);
   if(!(await accept(message)))return false;
-  s.stage=stage;publishSearch(s);return true;
+  s.stage=stage;saveSearches();publishSearch(s);return true;
 }
 let expanding=false;
 async function expandSearches(){
   if(expanding)return;
   expanding=true;
   try{for(const s of searches.values()){
-    if(Date.now()-s.started>=30*60000){searches.delete(s.root);continue;}
+    if(Date.now()-s.started>=30*60000){searches.delete(s.root);saveSearches();continue;}
     const next=nextStage(s.stage,Date.now()-s.started,s.paused);
     if(next!==undefined)await sendStage(s,next);
   }}catch(error){console.error("Geographic expansion failed",error);}finally{expanding=false;}
 }
 const geoTimer=setInterval(()=>void expandSearches(),1000);
-function validEnvelope(v: any): v is Envelope {
-  return v && (v.scope===undefined || (validScope(v.scope)&&v.maxHops===stages[v.scope.stage].hops&&(v.scope.kind!=="request"||v.origin===v.scope.requester))) && validGroup(v.group) && isPriority(v.priority) && typeof v.id === "string" && v.id.length <= 128 &&
-    typeof v.origin === "string" && v.origin.length <= 128 &&
-    typeof v.sender === "string" && v.sender.length <= 128 &&
-    typeof v.text === "string" && v.text.length > 0 && v.text.length <= 4096 &&
-    Number.isFinite(v.timestamp) && Number.isFinite(v.expiresAt) &&
-    v.expiresAt > Date.now() && v.expiresAt <= Date.now() + 31 * 60000 &&
-    Number.isInteger(v.maxHops) && v.maxHops >= 1 && v.maxHops <= 8 &&
-    Number.isInteger(v.hop) && v.hop >= 0 && v.hop <= v.maxHops;
-}
 async function forward(message: Envelope, previous?: string) {
   if(message.scope&&(!labMode||!eligible(message.scope,labLocation(labPort))))return;
   if (message.hop >= message.maxHops || message.expiresAt <= Date.now()) return;
@@ -375,7 +334,7 @@ async function accept(message: Envelope, previous?: string) {
   store.set(key, { message, previous, sent: [], ackVersion: 3 });
   try { persist(); } catch (error) { store.delete(key); console.error("DTN storage failed:",error); return false; }
   security.verified++;
-  if(message.scope?.kind==="offer"&&message.scope.requester===self){const search=searches.get(message.scope.root);if(search&&message.origin!==self){search.paused=true;publishSearch(search);}}
+  if(message.scope?.kind==="offer"&&message.scope.requester===self){const search=searches.get(message.scope.root);if(search&&message.origin!==self){search.paused=true;saveSearches();publishSearch(search);}}
   deliverToBrowsers(message);
   observe(message.id, message.origin, previous ? "received" : "published", previous, message.hop, message.maxHops);
   if (message.hop === message.maxHops) observe(message.id, message.origin, "hop-limit", previous, message.hop, message.maxHops);
@@ -448,6 +407,7 @@ wss.on("connection", (socket) => {
 
   socket.send(JSON.stringify({type:"groups",groups:[...groups]}));
   socket.send(snapshot());
+  for(const search of searches.values())socket.send(JSON.stringify({type:"geo-search",...search}));
   for(const row of outcomes.values())socket.send(JSON.stringify({type:"admission-status",...row}));
   for (const message of history.values()) {
     if(!groups.has(message.group??GENERAL))continue;
@@ -491,9 +451,9 @@ socket.on("message", async (raw) => {
           if(!allow("local:sos",policy.sos.burst,policy.sos.refill))throw Error("SOS rate limit exceeded");
           const scope:Scope={...row.message.scope,kind:"offer"};
           const message:Envelope={id:randomUUID(),origin:self,sender:"Lab volunteer",text:"Lab assistance offer",timestamp:Date.now(),expiresAt:row.message.expiresAt,maxHops:stages[scope.stage].hops,hop:0,priority:"sos",group:GENERAL,scope};
-          await signEnvelope(message);if(!(await accept(message)))throw Error("Could not store offer");
+          await signEnvelope(message,identity);if(!(await accept(message)))throw Error("Could not store offer");
         }else if(payload.action==="geo-stop"){
-          const s=searches.get(payload.root);if(!s)throw Error("Unknown search");s.paused=true;publishSearch(s);
+          const s=searches.get(payload.root);if(!s)throw Error("Unknown search");s.paused=true;saveSearches();publishSearch(s);
         }else if (payload.action === "reset") {
           await Promise.all(peer.getPeers().map(id => peer.hangUp(id)));
         } else if (payload.action === "connect" && [8787,8788,8789,8790].includes(payload.port) && payload.port !== bridgePort) {
@@ -538,7 +498,7 @@ socket.on("message", async (raw) => {
     const maxHops = incoming.maxHops ?? 3;
     const envelope: Envelope = { ...message, sender: String(message.sender).slice(0,128), origin: self, hop: 0, maxHops, priority, group, expiresAt: Date.now() + 30 * 60000 };
     if (!validEnvelope(envelope)) { security.invalid++; return; }
-    await signEnvelope(envelope);
+    await signEnvelope(envelope,identity);
     if(admission.has(envelope.id)){publishStatus(admission.get(envelope.id)!,"queued");return;}
     if(store.has(keyOf(envelope))){const existing=store.get(keyOf(envelope))!;publishStatus(existing.message,existing.sent.length?"acknowledged by at least one peer":"stored — awaiting peer acknowledgement");return;}
     if(!allow("local:"+priority,limits.burst,limits.refill)){

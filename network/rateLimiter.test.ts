@@ -1,0 +1,3 @@
+import {test} from "node:test";import assert from "node:assert/strict";import {createRateLimiter} from "./rateLimiter";
+test("independent budgets and continuous refill",()=>{let now=0;const r=createRateLimiter(()=>now);assert.equal(r.allow("normal",1,10),true);assert.equal(r.allow("normal",1,10),false);assert.equal(r.allow("sos",1,3),true);now=3000;assert.equal(r.allow("normal",1,10),false);now=6000;assert.equal(r.allow("normal",1,10),true);});
+test("bounded key table",()=>{const r=createRateLimiter(()=>0,1);assert.equal(r.allow("a",1,1),true);assert.equal(r.allow("b",1,1),false);});
