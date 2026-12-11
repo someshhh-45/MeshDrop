@@ -11,6 +11,9 @@ import { identify } from "@libp2p/identify";
 import { multiaddr } from "@multiformats/multiaddr";
 
 const targetAddress = process.argv[2];
+const labMode = process.env.MESH_LAB === "1";
+const labPort = Number(process.env.MESH_BRIDGE_PORT ?? 8787);
+if (labMode && ![8787,8788,8789,8790].includes(labPort)) throw new Error("Lab bridge must be 8787–8790");
 const protocol = "/meshdrop/chat/1.0.0";
 const relayProtocol = "/meshdrop/bounded/1.0.0";
 const traceTopic = "meshdrop/trace/1.0.0";
@@ -20,10 +23,10 @@ const decoder = new TextDecoder();
 
 const peer = await createLibp2p({
   addresses: {
-    listen: [process.env.MESH_LISTEN_ADDRESS ?? "/ip4/0.0.0.0/tcp/0"],
+    listen: [labMode ? `/ip4/127.0.0.1/tcp/${labPort+1000}` : (process.env.MESH_LISTEN_ADDRESS ?? "/ip4/0.0.0.0/tcp/0")],
   },
   transports: [tcp()],
-  peerDiscovery: [mdns({ serviceTag: "_meshdrop._udp.local" })],
+  peerDiscovery: labMode ? [] : [mdns({ serviceTag: "_meshdrop._udp.local" })],
   connectionEncrypters: [noise()],
   streamMuxers: [yamux()],
   services: {
@@ -175,6 +178,7 @@ wss.on("connection", (socket) => {
     JSON.stringify({
       type: "status",
       status: "connected",
+      labMode,
       peerId: peer.peerId.toString(),
       peerCount: peer.getPeers().length,
       peers: peer.getPeers().map(id => id.toString()),
@@ -191,6 +195,23 @@ socket.on("message", async (raw) => {
   try {
     const payload = JSON.parse(raw.toString());
 
+    if (payload.type === "lab-command") {
+      if (!labMode) return;
+      const reply = (ok: boolean, error?: string) => socket.send(JSON.stringify({ type: "lab-result", requestId: payload.requestId, ok, error }));
+      try {
+        if (payload.action === "reset") {
+          await Promise.all(peer.getPeers().map(id => peer.hangUp(id)));
+        } else if (payload.action === "connect" && [8787,8788,8789,8790].includes(payload.port) && payload.port !== bridgePort) {
+          await peer.dial(multiaddr(`/ip4/127.0.0.1/tcp/${payload.port+1000}`), { signal: AbortSignal.timeout(8000) });
+        } else if (payload.action === "disconnect" && typeof payload.peerId === "string") {
+          const remote = peer.getPeers().find(id => id.toString() === payload.peerId);
+          if (remote) await peer.hangUp(remote);
+        } else throw new Error("Invalid lab command");
+        broadcastPeerStatus();
+        reply(true);
+      } catch (error) { reply(false, String(error)); }
+      return;
+    }
     if (payload.type !== "publish" || !payload.message) {
       console.warn("Ignoring invalid bridge payload.");
       return;
@@ -379,7 +400,7 @@ for (const address of peer.getMultiaddrs()) {
   console.log("Listening:", fullAddress);
 }
 
-if (targetAddress) {
+if (targetAddress && !labMode) {
   try {
     const connection = await peer.dial(multiaddr(targetAddress));
 

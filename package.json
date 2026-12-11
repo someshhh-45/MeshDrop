@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "peer": "tsx network/peer.ts"
+    "peer": "tsx network/peer.ts",
+    "lab": "node scripts/lab.mjs"
   },
   "dependencies": {
     "@chainsafe/libp2p-gossipsub": "^14.1.2",
