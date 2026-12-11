@@ -37,15 +37,31 @@ export function parseBoundaries(input:unknown):Boundary[]{
     return {id,polygons:polygons as Polygon[]};
   });
 }
-// Sample an uncertainty envelope; this is conservative sampling, not a certified boundary proof.
+// Reject any boundary edge intersecting the conservative local uncertainty rectangle.
+// Intended for regional non-antimeridian datasets, not certified surveying.
+function crossesBox(a:Point,b:Point,x:number,y:number,dx:number,dy:number){
+ let lo=0,hi=1;
+ for(const [start,delta,min,max] of [[a[0],b[0]-a[0],x-dx,x+dx],[a[1],b[1]-a[1],y-dy,y+dy]]){
+  if(delta===0){if(start<min||start>max)return false;continue;}
+  const t1=(min-start)/delta,t2=(max-start)/delta;
+  lo=Math.max(lo,Math.min(t1,t2));hi=Math.min(hi,Math.max(t1,t2));if(lo>hi)return false;
+ }
+ return true;
+}
 export function resolveRegion(f:Fix,boundaries:Boundary[]):string|undefined{
-  const lat=f.accuracy/111000, lon=lat/Math.max(0.01,Math.cos(f.latitude*Math.PI/180));
-  const points=[[0,0],[-1,-1],[-1,1],[1,-1],[1,1],[0,-1],[0,1],[-1,0],[1,0]];
-  let region:string|undefined;
-  for(const [dx,dy] of points){
-    const matches=boundaries.filter(b=>b.polygons.some(p=>insideRing(f.longitude+dx*lon,f.latitude+dy*lat,p[0])&&!p.slice(1).some(r=>insideRing(f.longitude+dx*lon,f.latitude+dy*lat,r))));
-    if(matches.length!==1||region&&region!==matches[0].id)return undefined;
-    region=matches[0].id;
+ if(!Number.isFinite(f.accuracy)||f.accuracy<0||f.accuracy>100||Math.abs(f.latitude)>85)return undefined;
+ const dy=(f.accuracy+1)/110000,dx=dy/Math.cos((Math.abs(f.latitude)+dy)*Math.PI/180);
+ const x=f.longitude,y=f.latitude;
+ if(Math.abs(x)+dx>=180)return undefined;
+ const matches:string[]=[];
+ for(const b of boundaries){
+  for(const poly of b.polygons){
+   for(const ring of poly)for(let i=1;i<ring.length;i++){
+    if(Math.abs(ring[i][0]-ring[i-1][0])>180)return undefined;
+    if(crossesBox(ring[i-1],ring[i],x,y,dx,dy))return undefined;
+   }
   }
-  return region;
+  if(b.polygons.some(p=>insideRing(x,y,p[0])&&!p.slice(1).some(r=>insideRing(x,y,r))))matches.push(b.id);
+ }
+ return matches.length===1?matches[0]:undefined;
 }

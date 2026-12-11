@@ -11,7 +11,7 @@
     "peer": "tsx network/peer.ts",
     "lab": "node scripts/lab.mjs",
     "test:geo": "tsx --test network/geo.test.ts",
-    "test": "tsx --test network/geo.test.ts network/rateLimiter.test.ts network/storage.test.ts network/geography.test.ts network/locationConfidence.test.ts network/locationReport.test.ts && node --test scripts/mobile-probe.test.mjs",
+    "test": "tsx --test network/geo.test.ts network/rateLimiter.test.ts network/storage.test.ts network/geography.test.ts network/locationConfidence.test.ts network/locationReport.test.ts network/encryptedStorage.test.ts && node --test scripts/mobile-probe.test.mjs",
     "check": "npm run test && npm run build && npm run lint",
     "boundaries:install": "node scripts/download-boundaries.mjs",
     "mobile:test": "node scripts/mobile-probe.mjs"

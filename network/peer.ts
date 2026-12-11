@@ -5,7 +5,7 @@ import {signLocation,verifyLocation} from "./locationReport";
 import {fallbackHops} from "./locationConfidence";
 import { policy, GENERAL, validGroup, isPriority, type Priority } from "./policy";
 import { createRateLimiter } from "./rateLimiter";
-import { writeAtomic, readArray } from "./storage";
+import { encryptedStorage } from "./encryptedStorage";
 import { validEnvelope, type Envelope, type ChatMessage } from "./message";
 import { signEnvelope, verifyEnvelope } from "./signatures";
 import { createLibp2p } from "libp2p";
@@ -37,6 +37,7 @@ const decoder = new TextDecoder();
 const locations=createLocationService(process.env.MESH_BOUNDARIES ?? "data/india-adm1.geojson");
 const directory = join(".meshdrop", labMode ? "lab" : "peer", String(labPort));
 mkdirSync(directory, { recursive: true, mode: 0o700 });
+const {read:readArray,write:writeAtomic}=encryptedStorage(directory);
 const keyFile = join(directory, "identity.key");
 async function loadIdentity() {
   try { return privateKeyFromProtobuf(readFileSync(keyFile)); }
@@ -81,7 +82,7 @@ const wss = new WebSocketServer({
 
 const groups=new Set<string>([GENERAL]);
 const groupFile=join(directory,"incidents.json");
-try{const rows=JSON.parse(readFileSync(groupFile,"utf8"));if(!Array.isArray(rows))throw Error("Invalid incidents");for(const id of rows.slice(0,32))if(validGroup(id))groups.add(id);}catch(e){if((e as NodeJS.ErrnoException).code!=="ENOENT")throw e;}
+try{const rows=readArray(groupFile);if(!Array.isArray(rows))throw Error("Invalid incidents");for(const id of rows.slice(0,32))if(validGroup(id))groups.add(id);}catch(e){if((e as NodeJS.ErrnoException).code!=="ENOENT")throw e;}
 function saveGroups(){writeAtomic(groupFile,[...groups]);}
 function sendGroups(){for(const client of wss.clients)if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify({type:"groups",groups:[...groups]}));}
 const history = new Map<string, ChatMessage>();
@@ -181,7 +182,7 @@ function prune() {
   if (changed) persist();
 }
 try {
-  const rows = JSON.parse(readFileSync(file, "utf8"));
+  const rows = readArray(file);
   if (!Array.isArray(rows)) throw new Error("Invalid message store");
   for (const row of rows.slice(0,500)) {
     if (validEnvelope(row.message) && Array.isArray(row.sent) && row.sent.every((s: unknown) => typeof s === "string")) {
@@ -211,7 +212,7 @@ function publishStatus(message: Envelope, state: string) {
   for(const client of wss.clients)if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify({type:"admission-status",...row}));
 }
 try {
-  const rows = JSON.parse(readFileSync(admissionFile,"utf8"));
+  const rows = readArray(admissionFile);
   if(!Array.isArray(rows))throw new Error("Invalid urgent queue");
   for(const message of rows.slice(0,30)){
     if(!validEnvelope(message)||message.origin!==self||message.hop!==0||message.priority==="normal"||!(await verifyEnvelope(message)))continue;
