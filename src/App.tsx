@@ -4,6 +4,8 @@ import {
   bridgePort,
   publishLocalMessage,
   subscribeToMessages,
+  subscribeToAdmission,
+  type AdmissionStatus,
   subscribeToNetworkStatus,
   subscribeToPeerCount,
   type MeshMessage,
@@ -32,6 +34,8 @@ export default function App() {
 function PeerView() {
   const [messages, setMessages] = useState<MeshMessage[]>([]);
   const [draft, setDraft] = useState("");
+  const [admission,setAdmission]=useState<AdmissionStatus[]>([]);
+  useEffect(()=>subscribeToAdmission(setAdmission),[]);
   const [rejection, setRejection] = useState("");
   useEffect(()=>{const handler=(e:Event)=>setRejection(String((e as CustomEvent).detail)); window.addEventListener("meshdrop-rejected",handler);return()=>window.removeEventListener("meshdrop-rejected",handler);},[]);
   const [maxHops, setMaxHops] = useState(3);
@@ -229,6 +233,7 @@ function PeerView() {
             </button>
           </form>
 
+          {admission.some(x=>x.priority!=="normal")&&<section className="sidebar-note"><strong>Urgent outgoing messages</strong>{admission.filter(x=>x.priority!=="normal").slice(-10).reverse().map(x=><p key={x.id}><b>{x.priority.toUpperCase()}</b> · {x.state}<br/>{x.text}</p>)}<p>Queued does not mean delivered. Use official emergency services when available.</p></section>}
           {rejection && <p role="alert" className="sidebar-note">{rejection}</p>}
           <footer className="chat-footer">
             {networkStatus === "connected"

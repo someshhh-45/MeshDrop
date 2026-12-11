@@ -95,16 +95,16 @@ const activity: Trace[] = [];
 const self = peer.peerId.toString();
 const security = { verified: 0, invalid: 0, duplicates: 0, rateLimited: 0, capacityRejected: 0, priorityRejected: { normal: 0, important: 0, sos: 0 } };
 const buckets = new Map<string, { tokens: number; time: number }>();
-function allow(key: string, capacity: number, perMinute: number) {
+function allow(key: string, capacity: number, perMinute: number, countRejection = true) {
   const now = Date.now();
   if (buckets.size >= 2048 && !buckets.has(key)) {
     for (const [k,v] of buckets) if (now-v.time>120000) buckets.delete(k);
-    if (buckets.size >= 2048) { security.rateLimited++; return false; }
+    if (buckets.size >= 2048) { if(countRejection) security.rateLimited++; return false; }
   }
   const old = buckets.get(key);
   const tokens = old ? Math.min(capacity, old.tokens+(now-old.time)*perMinute/60000) : capacity;
   buckets.set(key,{tokens: tokens>=1 ? tokens-1 : tokens,time:now});
-  if (tokens<1) { security.rateLimited++; return false; }
+  if (tokens<1) { if(countRejection) security.rateLimited++; return false; }
   return true;
 }
 function signedBytes(m: Envelope) {
@@ -190,9 +190,71 @@ try {
 } catch (error) {
   if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 }
+// A separate, bounded admission queue; entries have not entered the mesh yet.
+const admission = new Map<string, Envelope>();
+const admissionFile = join(directory,"urgent-queue.json");
+const admissionLimits = { important: 20, sos: 10 } as const;
+const outcomes = new Map<string, { id: string; priority: Priority; state: string; at: number; text?: string }>();
+let queueExpired = 0;
+function saveAdmission() {
+  writeFileSync(admissionFile+".tmp",JSON.stringify([...admission.values()]),{mode:0o600});
+  renameSync(admissionFile+".tmp",admissionFile);
+}
+function publishStatus(message: Envelope, state: string) {
+  const row = {id:message.id,priority:message.priority,state,at:Date.now(),text:message.text};
+  outcomes.set(message.id,row);
+  if(outcomes.size>100)outcomes.delete(outcomes.keys().next().value!);
+  for(const client of wss.clients)if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify({type:"admission-status",...row}));
+}
+try {
+  const rows = JSON.parse(readFileSync(admissionFile,"utf8"));
+  if(!Array.isArray(rows))throw new Error("Invalid urgent queue");
+  for(const message of rows.slice(0,30)){
+    if(!validEnvelope(message)||message.origin!==self||message.hop!==0||message.priority==="normal"||!(await verifyEnvelope(message)))continue;
+    if(store.has(keyOf(message)))continue;
+    if([...admission.values()].filter(m=>m.priority===message.priority).length>=admissionLimits[message.priority])continue;
+    admission.set(message.id,message);
+    publishStatus(message,"queued");
+  }
+}catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;}
+function enqueue(message: Envelope) {
+  if(message.priority==="normal")return "Normal rate limit exceeded";
+  const same=admission.get(message.id);
+  if(same){publishStatus(same,"queued");return null;}
+  const normalize=(text:string)=>text.trim().replace(/\s+/g," ").toLowerCase();
+  if([...admission.values()].some(m=>m.priority===message.priority&&m.maxHops===message.maxHops&&normalize(m.text)===normalize(message.text)))return "Identical urgent message already queued";
+  if([...admission.values()].filter(m=>m.priority===message.priority).length>=admissionLimits[message.priority])return "Urgent queue full — message not sent";
+  admission.set(message.id,message);
+  try{saveAdmission();}catch(error){admission.delete(message.id);console.error("Queue storage failed",error);return "Could not save urgent message";}
+  publishStatus(message,"queued");
+  broadcastMonitor();
+  return null;
+}
+let admitting=false;
+async function drainAdmission(){
+  if(admitting)return;
+  admitting=true;
+  try{
+    for(const message of [...admission.values()].sort((a,b)=>policy[b.priority].rank-policy[a.priority].rank||a.timestamp-b.timestamp)){
+      if(message.expiresAt<=Date.now()){
+        admission.delete(message.id);
+        try{saveAdmission();}catch(error){admission.set(message.id,message);throw error;}
+        queueExpired++;publishStatus(message,"expired");continue;
+      }
+      const limits=policy[message.priority];
+      if(!allow("local:"+message.priority,limits.burst,limits.refill,false))continue;
+      if(!(await accept(message)))continue;
+      admission.delete(message.id);
+      try{saveAdmission();}catch(error){admission.set(message.id,message);throw error;}
+      publishStatus(message,"stored — awaiting peer acknowledgement");
+    }
+  }catch(error){console.error("Admission retry failed",error);}
+  finally{admitting=false;broadcastMonitor();}
+}
+const admissionTimer=setInterval(()=>void drainAdmission(),1000);
 function dtnStats() {
   const rows = [...store.values()];
-  return { priorityStored: { normal: rows.filter(r=>r.message.priority==="normal").length, important: rows.filter(r=>r.message.priority==="important").length, sos: rows.filter(r=>r.message.priority==="sos").length }, stored: rows.length, relayable: rows.filter(r=>r.message.hop<r.message.maxHops && r.message.expiresAt>Date.now()).length, sentLinks: rows.reduce((n,r)=>n+r.sent.length,0), pendingLinks: rows.reduce((n,r)=>n+(r.message.hop<r.message.maxHops ? peer.getPeers().filter(p=>p.toString()!==r.previous && p.toString()!==r.message.origin && !r.sent.includes(p.toString())).length : 0),0), expired: expiredCount };
+  return { queued: { important: [...admission.values()].filter(m=>m.priority==="important").length, sos: [...admission.values()].filter(m=>m.priority==="sos").length }, queueExpired, priorityStored: { normal: rows.filter(r=>r.message.priority==="normal").length, important: rows.filter(r=>r.message.priority==="important").length, sos: rows.filter(r=>r.message.priority==="sos").length }, stored: rows.length, relayable: rows.filter(r=>r.message.hop<r.message.maxHops && r.message.expiresAt>Date.now()).length, sentLinks: rows.reduce((n,r)=>n+r.sent.length,0), pendingLinks: rows.reduce((n,r)=>n+(r.message.hop<r.message.maxHops ? peer.getPeers().filter(p=>p.toString()!==r.previous && p.toString()!==r.message.origin && !r.sent.includes(p.toString())).length : 0),0), expired: expiredCount };
 }
 const inFlight = new Set<string>();
 let flushing = false;
@@ -258,6 +320,7 @@ async function forward(message: Envelope, previous?: string) {
       row.sent.push(id);
       try { persist(); } catch (error) { row.sent.pop(); throw error; }
       observe(message.id, message.origin, "acknowledged", id, next.hop, next.maxHops);
+      if(message.origin===self&&message.hop===0)publishStatus(message,"acknowledged by at least one peer");
     } catch { observe(message.id, message.origin, "send-failed", id, next.hop, next.maxHops); }
     finally { inFlight.delete(flight); }
   }));
@@ -272,7 +335,7 @@ async function accept(message: Envelope, previous?: string) {
     security.duplicates++; return true;
   }
   const limits = policy[message.priority];
-  if (!allow("origin:"+message.origin+":"+message.priority,limits.remote,limits.remote)) { security.priorityRejected[message.priority]++; return false; }
+  if (message.origin !== self && !allow("origin:"+message.origin+":"+message.priority,limits.remote,limits.remote)) { security.priorityRejected[message.priority]++; return false; }
   if (store.size >= 500 || [...store.values()].filter(r=>r.message.priority===message.priority).length >= limits.storage) { security.capacityRejected++; security.priorityRejected[message.priority]++; return false; }
   store.set(key, { message, previous, sent: [], ackVersion: 3 });
   try { persist(); } catch (error) { store.delete(key); console.error("DTN storage failed:",error); return false; }
@@ -348,6 +411,7 @@ wss.on("connection", (socket) => {
 
 
   socket.send(snapshot());
+  for(const row of outcomes.values())socket.send(JSON.stringify({type:"admission-status",...row}));
   for (const message of history.values()) {
     socket.send(JSON.stringify({ type: "message", message }));
   }
@@ -382,7 +446,7 @@ socket.on("message", async (raw) => {
     const priority: Priority = incoming.priority === undefined ? "normal" : incoming.priority;
     if (!isPriority(priority)) { security.invalid++; return; }
     const limits = policy[priority];
-    if (!allow("local:"+priority,limits.burst,limits.refill)) { security.priorityRejected[priority]++; socket.send(JSON.stringify({type:"publish-rejected",id:incoming.id,reason:priority.toUpperCase()+" rate limit exceeded"})); broadcastMonitor(); return; }
+
 
     const message = {
       id: incoming.id ?? randomUUID(),
@@ -403,7 +467,17 @@ socket.on("message", async (raw) => {
     const envelope: Envelope = { ...message, sender: String(message.sender).slice(0,128), origin: self, hop: 0, maxHops, priority, expiresAt: Date.now() + 30 * 60000 };
     if (!validEnvelope(envelope)) { security.invalid++; return; }
     await signEnvelope(envelope);
-    if (!(await accept(envelope))) socket.send(JSON.stringify({type:"publish-rejected",id:envelope.id,reason:"Message rejected by storage or security policy"}));
+    if(admission.has(envelope.id)){publishStatus(admission.get(envelope.id)!,"queued");return;}
+    if(store.has(keyOf(envelope))){const existing=store.get(keyOf(envelope))!;publishStatus(existing.message,existing.sent.length?"acknowledged by at least one peer":"stored — awaiting peer acknowledgement");return;}
+    if(!allow("local:"+priority,limits.burst,limits.refill)){
+      const reason=enqueue(envelope);
+      if(reason){security.priorityRejected[priority]++;socket.send(JSON.stringify({type:"publish-rejected",id:envelope.id,reason}));}
+      broadcastMonitor();return;
+    }
+    if (!(await accept(envelope))) {
+      const reason=enqueue(envelope);
+      if(reason)socket.send(JSON.stringify({type:"publish-rejected",id:envelope.id,reason:"Message rejected: "+reason}));
+    } else publishStatus(envelope,store.get(keyOf(envelope))?.sent.length?"acknowledged by at least one peer":"stored — awaiting peer acknowledgement");
   } catch (error) {
     console.error("WebSocket publish failed:", error);
   }
@@ -539,6 +613,7 @@ if (targetAddress && !labMode) {
 process.on("SIGINT", async () => {
   clearInterval(monitorTimer);
   clearInterval(dtnTimer);
+  clearInterval(admissionTimer);
   wss.close();
   await peer.stop();
   process.exit(0);
