@@ -40,7 +40,7 @@ export default function NetworkLab() {
      if(v.type==="monitor"&&v.dtn)setNodes(old=>old[port]?({...old,[port]:{...old[port],dtn:v.dtn,security:v.security}}):old);
      if(v.type==="publish-rejected"&&v.id===runRef.current)setNote(v.reason);
      if(v.type==="admission-status"&&v.id===runRef.current)setNote("Test message: "+v.state);
-     if(v.type==="lab-result"){const q=replies.current.get(v.requestId);if(q){clearTimeout(q.timer);replies.current.delete(v.requestId);v.ok?q.resolve():q.reject(new Error(v.error));}}
+     if(v.type==="lab-result"){const q=replies.current.get(v.requestId);if(q){clearTimeout(q.timer);replies.current.delete(v.requestId);if(v.ok)q.resolve();else q.reject(new Error(v.error));}}
      if(v.type==="message"&&runRef.current&&v.message?.id===runRef.current&&Number.isInteger(v.message.hop))setReceived(old=>({...old,[port]:v.message.hop}));
     }catch{/* invalid data */}
    };

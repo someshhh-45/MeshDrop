@@ -1,4 +1,4 @@
-name: Android connectivity build
+name: Android application build
 on:
   push:
     paths: ['android/**', '.github/workflows/android.yml']
@@ -24,5 +24,5 @@ jobs:
       - run: gradle -p android :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: meshdrop-connectivity-debug
+          name: meshdrop-native-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk

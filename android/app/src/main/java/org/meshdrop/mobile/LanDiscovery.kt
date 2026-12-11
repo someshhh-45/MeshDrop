@@ -8,7 +8,7 @@ import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
 
 @Suppress("DEPRECATION")
-class LanDiscovery(context: Context, private val name: String, private val changed: (Int) -> Unit, private val status: (String) -> Unit) {
+class LanDiscovery(context: Context, private val name: String, private val changed: (Int) -> Unit, private val status: (String) -> Unit, private val serviceType: String = "_meshdrop-probe._tcp.") {
     private val manager = context.getSystemService(NsdManager::class.java)
     private val peers = ConcurrentHashMap<String, InetSocketAddress>()
     @Volatile private var active = false
@@ -68,7 +68,7 @@ class LanDiscovery(context: Context, private val name: String, private val chang
     @Synchronized fun start(port: Int) {
         check(!active)
         active = true
-        val info = NsdServiceInfo().apply { serviceName = name; serviceType = "_meshdrop-probe._tcp."; setPort(port) }
+        val info = NsdServiceInfo().apply { serviceName = name; serviceType = this@LanDiscovery.serviceType; setPort(port) }
         manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, registration)
         registered = true
         manager.discoverServices(info.serviceType, NsdManager.PROTOCOL_DNS_SD, discovery)

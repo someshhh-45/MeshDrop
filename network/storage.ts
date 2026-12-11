@@ -10,5 +10,5 @@ export function writeAtomic(path:string,value:unknown):void{
     writeFileSync(tmp,JSON.stringify(value),{mode:0o600,flag:"wx"});
     const fd=openSync(tmp,"r+");try{fsyncSync(fd);}finally{closeSync(fd);}
     renameSync(tmp,path);
-  }finally{try{unlinkSync(tmp);}catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;}}
+  }finally{try{unlinkSync(tmp);}catch{/* Preserve the primary write error; a temporary file may require cleanup. */}}
 }

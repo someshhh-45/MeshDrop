@@ -10,7 +10,7 @@ import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
 
-class GnssLocation(private val context: Context, private val status: (String) -> Unit) : LocationListener {
+class GnssLocation(private val context: Context, private val status: (String) -> Unit, private val fix: (Position) -> Unit = {}) : LocationListener {
     private val manager = context.getSystemService(LocationManager::class.java)
     private var active = false
     fun start() {
@@ -32,7 +32,8 @@ class GnssLocation(private val context: Context, private val status: (String) ->
         if (mocked || age !in 0..60000 || !location.hasAccuracy() || location.accuracy !in 0f..100f) {
             status("Position rejected: stale, mock or uncertain"); return
         }
-        status("GNSS fix acquired; accuracy " + location.accuracy.toInt() + " m. Not shared.")
+        fix(Position(location.latitude, location.longitude, location.accuracy.toDouble(), location.time))
+        status("GNSS fix acquired; accuracy " + location.accuracy.toInt() + " m.")
     }
     override fun onProviderDisabled(provider: String) { status("GPS disabled") }
     override fun onProviderEnabled(provider: String) { status("Waiting for satellite positioning") }

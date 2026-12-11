@@ -1,32 +1,32 @@
-# React + TypeScript + Vite
+# MeshDrop
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Offline disaster-communication application under development. **Not production-ready and not a replacement for emergency services.**
 
-Currently, two official plugins are available:
+This branch adds a native Android assistance workflow using GPS, bundled offline state boundaries, persistent requests, signed public messages, local Wi-Fi, Wi-Fi Direct integration and BLE endpoint negotiation. Private E2E conversations, responder credentials and Android/desktop SOS interoperability remain unfinished. Physical-device validation has not been performed.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Android
 
-## React Compiler
+Open `android/` in Android Studio with JDK 17 and Android SDK 35, or run:
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```sh
+gradle -p android :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+The Android GitHub Actions workflow uploads `meshdrop-native-debug` when its build succeeds. Install on a phone, grant precise-location and nearby-device permissions, and select **Start offline communication**. Start with two phones on the same local Wi-Fi, with WAN access disabled. Public SOS messages are signed, not end-to-end encrypted.
+
+Read [native architecture, protocol and storage](docs/native-application.md), [acceptance matrix](docs/acceptance-matrix.md), [validation evidence](docs/validation.md), and [physical testing](docs/physical-test-matrix.md).
+
+## Desktop and laboratory
+
+```sh
+npm ci
+npm run check
+npm run boundaries:install
+npm run peer
+# In another terminal:
+npm run dev
+```
+
+The desktop client uses Node/libp2p and a localhost browser bridge. `npm run lab` explicitly launches synthetic regression peers; these are never proof of physical-device communication. The previous `npm run mobile:test` command tests the old probe protocol, not the new Android application protocol.
+
+The full requested specification is preserved in [task-specification.md](docs/task-specification.md). See the matrix for unresolved requirements instead of treating a successful build as production acceptance.

@@ -1,0 +1,48 @@
+package org.meshdrop.mobile
+
+import android.app.*
+import android.content.Intent
+import android.os.Binder
+import android.os.IBinder
+
+class MeshService : Service() {
+    inner class LocalBinder : Binder() { val service get()=this@MeshService }
+    private val binder=LocalBinder()
+    @Volatile var engine:MeshEngine?=null; private set
+    private val startup=java.util.concurrent.Executors.newSingleThreadExecutor()
+    @Volatile private var stopping=false
+    private var initializing=false
+    private var gnss:GnssLocation?=null
+    private val listeners=java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
+    fun subscribe(listener:()->Unit) { listeners.add(listener) }
+    fun unsubscribe(listener:()->Unit) { listeners.remove(listener) }
+    override fun onBind(intent:Intent):IBinder=binder
+    override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
+        if(intent?.action=="STOP") { stopSelf(); return START_NOT_STICKY }
+        val manager=getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel("mesh", "Offline communication",NotificationManager.IMPORTANCE_LOW))
+        val open=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE)
+        val stop=PendingIntent.getService(this,1,Intent(this,MeshService::class.java).setAction("STOP"),PendingIntent.FLAG_IMMUTABLE)
+        startForeground(1,Notification.Builder(this,"mesh").setContentTitle("MeshDrop is active")
+            .setContentText("Discovering local devices and sharing location with participating peers")
+            .setSmallIcon(android.R.drawable.stat_notify_chat).setContentIntent(open).setOngoing(true)
+            .addAction(Notification.Action.Builder(null,"Stop",stop).build()).build())
+        if(engine==null && !initializing) {
+            initializing=true
+            startup.execute {
+                try {
+                    val ready=MeshEngine(this) { listeners.forEach { it() } }
+                    android.os.Handler(mainLooper).post {
+                        if(stopping) ready.close() else {
+                            engine=ready
+                            gnss=GnssLocation(this,{ engine?.locationStatus(it) },{ engine?.updatePosition(it) }).also { it.start() }
+                            listeners.forEach { it() }
+                        }
+                    }
+                } catch(_:Exception) { stopSelf() }
+            }
+        }
+        return START_NOT_STICKY
+    }
+    override fun onDestroy() { stopping=true; startup.shutdownNow(); gnss?.stop(); engine?.close(); engine=null; listeners.clear(); super.onDestroy() }
+}

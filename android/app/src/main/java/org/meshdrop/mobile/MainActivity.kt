@@ -1,71 +1,108 @@
 package org.meshdrop.mobile
 
+import android.Manifest
 import android.app.Activity
-import android.os.Bundle
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
-import java.util.UUID
+import android.app.AlertDialog
+import android.content.*
+import android.content.pm.PackageManager
+import android.os.*
+import android.graphics.Color
+import android.widget.*
 
 class MainActivity : Activity() {
-    private var discovery: LanDiscovery? = null
-    private var transport: ProbeTransport? = null
-    private lateinit var status: TextView
-    private lateinit var count: TextView
-    private lateinit var result: TextView
-    private lateinit var test: Button
-    private var received = 0
-    private var gnss: GnssLocation? = null
-    override fun onCreate(savedInstanceState: Bundle?) {
+    private var service:MeshService?=null
+    private var bound=false
+    private lateinit var content:LinearLayout
+    private lateinit var summary:TextView
+    private var page="Home"
+    private var renderedPage=""
+    private val handler=Handler(Looper.getMainLooper())
+    private val changed:()->Unit={ handler.post { refresh() } }
+    private val connection=object:ServiceConnection {
+        override fun onServiceConnected(name:ComponentName,binder:IBinder) { service=(binder as MeshService.LocalBinder).service; service?.subscribe(changed); refresh() }
+        override fun onServiceDisconnected(name:ComponentName) { service=null; refresh() }
+    }
+    override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 48, 32, 32) }
-        fun line(value: String) = TextView(this).apply { text = value; textSize = 18f; layout.addView(this) }
-        line("MeshDrop — Connectivity test")
-        line("Use the same local Wi-Fi network on both phones. No internet server is used. Test probes only; not an emergency service.")
-        status = line("Starting")
-        count = line("Discovered devices: 0")
-        result = line("No test results")
-        val gps = line("GPS not enabled")
-        gnss = GnssLocation(this) { gps.text = it }
-        layout.addView(Button(this).apply { text = "Test native GPS"; setOnClickListener { if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION), 20) else gnss?.start() } })
-        test = Button(this).apply { text = "Test connection"; isEnabled = false; layout.addView(this) }
-        setContentView(layout)
-        test.setOnClickListener {
-            val peers = discovery?.endpoints().orEmpty()
-            if (peers.isEmpty()) { result.text = "No devices discovered"; return@setOnClickListener }
-            test.isEnabled = false
-            transport?.probe(peers) { ok, total -> runOnUiThread {
-                if (!isFinishing && !isDestroyed) { result.text = "Acknowledged test probes: $ok / $total"; test.isEnabled = true }
-            } }
+        val outer=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(24,32,24,16); setBackgroundColor(Color.rgb(245,247,250)) }
+        outer.addView(TextView(this).apply { text="MeshDrop"; textSize=30f; setTextColor(Color.rgb(20,45,65)) })
+        summary=TextView(this).apply { textSize=14f; setPadding(0,12,0,12) }; outer.addView(summary)
+        val nav=LinearLayout(this)
+        for(name in listOf("Home","Nearby","Requests"))nav.addView(Button(this).apply { text=name; setOnClickListener { page=name; refresh() } },LinearLayout.LayoutParams(0,-2,1f))
+        outer.addView(nav)
+        val scroll=ScrollView(this); content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }; scroll.addView(content); outer.addView(scroll)
+        setContentView(outer); refresh()
+    }
+    override fun onStart() { super.onStart(); bindService(Intent(this,MeshService::class.java),connection,0).also { bound=it } }
+    override fun onStop() { service?.unsubscribe(changed); if(bound)unbindService(connection); bound=false; service=null; super.onStop() }
+    private fun line(value:String) { content.addView(TextView(this).apply { text=value; textSize=17f; setTextColor(Color.rgb(30,45,60)); setPadding(8,12,8,12) }) }
+    private fun button(label:String,action:()->Unit) { content.addView(Button(this).apply { text=label; setOnClickListener { runCatching(action).onFailure { Toast.makeText(this@MainActivity,it.message?:"Operation failed",Toast.LENGTH_LONG).show() } } }) }
+    private fun start(askPermissions:Boolean=true) {
+        val permissions=mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION)
+        if(Build.VERSION.SDK_INT>=31)permissions.addAll(listOf(Manifest.permission.BLUETOOTH_SCAN,Manifest.permission.BLUETOOTH_CONNECT,Manifest.permission.BLUETOOTH_ADVERTISE))
+        if(Build.VERSION.SDK_INT>=33)permissions.addAll(listOf(Manifest.permission.POST_NOTIFICATIONS,Manifest.permission.NEARBY_WIFI_DEVICES))
+        if(askPermissions && permissions.any { checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED }) { requestPermissions(permissions.toTypedArray(),20); return }
+        startForegroundService(Intent(this,MeshService::class.java))
+        if(bound)unbindService(connection)
+        bound=bindService(Intent(this,MeshService::class.java),connection,0)
+        handler.postDelayed({ refresh() },500)
+    }
+    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray) {
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        if(requestCode==20 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED)start(false)
+        else Toast.makeText(this,"Precise location is required for geographical requests",Toast.LENGTH_LONG).show()
+    }
+    private fun refresh() {
+        if(isDestroyed || isFinishing)return
+        val engine=service?.engine
+        if(engine==null) {
+            content.removeAllViews(); renderedPage=""
+            summary.text="Offline communication is stopped"
+            line("Communicate with participating devices on your local Wi-Fi network. Internet access is not required. MeshDrop supplements emergency services.")
+            line("Starting shares your GPS position with connected participants for routing. Assistance announcements are public to eligible peers. Keep sensitive personal details out of requests.")
+            button("Start offline communication") { start() }; return
         }
-    }
-    override fun onStart() {
-        super.onStart()
-        received = 0
-        try {
-            val link = ProbeTransport { runOnUiThread { if (!isDestroyed) { received++; status.text = "Received test probes: $received" } } }
-            transport = link
-            link.start()
-            val local = LanDiscovery(this, "MeshDrop-" + UUID.randomUUID().toString().take(12),
-                { n -> runOnUiThread { if (!isDestroyed) count.text = "Discovered devices: $n" } },
-                { s -> runOnUiThread { if (!isDestroyed) status.text = s } })
-            discovery = local
-            local.start(link.port)
-            test.isEnabled = true
-        } catch (e: Exception) {
-            discovery?.close(); transport?.close(); discovery = null; transport = null
-            status.text = "Unable to start local network: " + (e.message ?: "unknown error")
+        summary.text="${engine.peerCount} discovered devices · ${engine.locationStatus}\n${engine.boundaries.status}"
+        if(page=="Home" && renderedPage=="Home")return
+        content.removeAllViews(); renderedPage=page
+        when(page) {
+            "Home" -> {
+                line("Request assistance")
+                val category=Spinner(this).apply { adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,listOf("Medical","Rescue","Supplies","Other")) }; content.addView(category)
+                val description=EditText(this).apply { hint="Briefly describe the help you need"; maxLines=5; filters=arrayOf(android.text.InputFilter.LengthFilter(1000)) }; content.addView(description)
+                button("Submit assistance request") { engine.request(category.selectedItem.toString(),description.text.toString()); page="Requests"; refresh() }
+                line("Requests wait locally when location or connectivity is unavailable. A peer acknowledgement confirms storage, not rescue.")
+                button("Stop offline communication") { stopService(Intent(this,MeshService::class.java)); service=null; refresh() }
+            }
+            "Nearby" -> {
+                val now=System.currentTimeMillis()
+                val requests=engine.database.packets(now).filter { it.kind=="request" && it.requester!=engine.identity.id && !engine.database.closed(it.root,it.requester,now) }
+                    .groupBy { it.requester+it.root }.values.map { it.maxBy { p -> p.stage } }
+                if(requests.isEmpty())line("No eligible emergency requests received.")
+                for(r in requests) {
+                    val distance=engine.currentPosition()?.let { " · approximately ${GeoPolicy.distance(r.position,it).toInt()} m" }?:""
+                    line("${r.body.getString("category")}$distance\n${r.body.getString("text")}")
+                    button("Offer assistance as an unverified volunteer") { engine.offer(r.id); Toast.makeText(this,"Offer stored; awaiting delivery",Toast.LENGTH_LONG).show() }
+                }
+            }
+            "Requests" -> {
+                val requests=engine.database.requests()
+                if(requests.isEmpty())line("You have no assistance requests.")
+                for(r in requests.reversed()) {
+                    val id=r.getString("id"); val state=RequestState.valueOf(r.getString("state"))
+                    val packets=engine.database.packets(System.currentTimeMillis()).filter { it.root==id && it.requester==engine.identity.id }
+                    val acknowledgements=packets.filter { it.kind=="request" }.flatMap { engine.database.delivered(it.id) }.toSet().size
+                    line("${r.getString("category")} · ${state.name.lowercase().replace('_',' ')}\n${r.getString("text")}\n$acknowledgements peers acknowledged storage")
+                    if(state !in Lifecycle.terminal && state!=RequestState.ACCEPTED) {
+                        for(offer in packets.filter { it.kind=="offer" })button("Accept volunteer ${offer.origin.take(8)}…") {
+                            AlertDialog.Builder(this).setTitle("Accept unverified volunteer?").setMessage("This participant has no verified responder credential. Accepting stops further search; it does not confirm that help has arrived.")
+                                .setPositiveButton("Accept") { _,_ -> runCatching { engine.closeRequest(id,"accepted",offer.id); refresh() }.onFailure { Toast.makeText(this,it.message,Toast.LENGTH_LONG).show() } }.setNegativeButton("Keep searching",null).show()
+                        }
+                        button("Cancel request") { engine.closeRequest(id,"cancelled"); refresh() }
+                    }
+                    if(state==RequestState.ACCEPTED)button("Mark assistance resolved") { engine.closeRequest(id,"resolved"); refresh() }
+                }
+            }
         }
-    }
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 20) gnss?.start()
-    }
-    override fun onStop() {
-        gnss?.stop()
-        discovery?.close(); discovery = null
-        transport?.close(); transport = null
-        test.isEnabled = false
-        super.onStop()
     }
 }

@@ -77,7 +77,7 @@ const wss = new WebSocketServer({
   host: "127.0.0.1",
   port: bridgePort,
   maxPayload: 32768,
-  verifyClient: ({ origin }) => !origin || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin),
+  verifyClient: ({ origin }: {origin: string}) => !origin || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin),
 });
 
 
@@ -183,21 +183,6 @@ function prune() {
   }
   if (changed) persist();
 }
-try {
-  const rows = readArray(file);
-  if (!Array.isArray(rows)) throw new Error("Invalid message store");
-  for (const row of rows.slice(0,500)) {
-    if (validEnvelope(row.message) && Array.isArray(row.sent) && row.sent.every((s: unknown) => typeof s === "string")) {
-      if (!(await verifyEnvelope(row.message))) continue;
-      if (row.message.hop === 0 && row.message.origin !== self) continue;
-      if (row.ackVersion !== 3) { row.sent = []; row.ackVersion = 3; }
-      store.set(keyOf(row.message), row);
-      deliverToBrowsers(row.message);
-    }
-  }
-} catch (error) {
-  if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-}
 // A separate, bounded admission queue; entries have not entered the mesh yet.
 const admission = new Map<string, Envelope>();
 const admissionFile = join(directory,"geo-urgent-queue.json");
@@ -291,6 +276,23 @@ for(const value of readArray(searchFile).slice(0,10)){
   const s=value as Search;
   if(typeof s.root==="string"&&/^[a-zA-Z0-9-]{1,64}$/.test(s.root)&&typeof s.text==="string"&&s.text.length<=4096&&Number.isFinite(s.started)&&s.started<=Date.now()&&Date.now()-s.started<30*60000&&Number.isInteger(s.stage)&&s.stage>=0&&s.stage<stages.length&&typeof s.paused==="boolean"&&(labMode||validCenter(s.center)&&s.center.mode==="gps"))searches.set(s.root,s);
 }
+try {
+  const rows = readArray(file);
+  if (!Array.isArray(rows)) throw new Error("Invalid message store");
+  for (const value of rows.slice(0,500)) {
+    if (!value || typeof value !== "object") continue;
+    const row = value as Stored;
+    if (validEnvelope(row.message) && Array.isArray(row.sent) && row.sent.every((s: unknown) => typeof s === "string")) {
+      if (!(await verifyEnvelope(row.message))) continue;
+      if (row.message.hop === 0 && row.message.origin !== self) continue;
+      if (row.ackVersion !== 3) { row.sent = []; row.ackVersion = 3; }
+      store.set(keyOf(row.message), row);
+      deliverToBrowsers(row.message);
+    }
+  }
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+}
 function publishSearch(s:Search){for(const client of wss.clients)if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify({type:"geo-search",...s}));}
 async function sendStage(s:Search, stage:number){
   const center=s.center??(labMode?labLocation(labPort):undefined);
@@ -346,10 +348,10 @@ async function forward(message: Envelope, previous?: string) {
           clearTimeout(timer);
           stream.removeEventListener("message", onMessage);
           stream.removeEventListener("close", onClose);
-          error ? reject(error) : resolve();
+          if(error) reject(error); else resolve();
         };
         const onClose = () => finish(new Error("Stream closed before ACK"));
-        const onMessage = (event: any) => {
+        const onMessage = (event: {data:{subarray():Uint8Array}}) => {
           buffer += new TextDecoder().decode(event.data.subarray());
           if (buffer.length > 4096) { finish(new Error("Invalid ACK")); return; }
           if (!buffer.includes("\n")) return;
@@ -515,7 +517,7 @@ socket.on("message", async (raw) => {
           const reason=enqueue(message);if(reason)reject(reason);
         }else publishStatus(message,"stored — awaiting peer acknowledgement");
       }else if(payload.action==="offer"){
-        const row=[...store.values()].filter(r=>r.message.scope?.root===payload.root&&r.message.scope.kind==="request"&&r.message.origin!==self&&r.message.expiresAt>Date.now()).sort((a,b)=>b.message.scope!.stage-a.message.scope!.stage)[0];
+        const row=[...store.values()].filter(r=>r.message.scope?.root===payload.root&&r.message.scope?.kind==="request"&&r.message.origin!==self&&r.message.expiresAt>Date.now()).sort((a,b)=>b.message.scope!.stage-a.message.scope!.stage)[0];
         if(!row?.message.scope||!allow("local:sos",policy.sos.burst,policy.sos.refill)){reject("Request unavailable or rate limit reached");return;}
         const scope:Scope={...row.message.scope,kind:"offer"};
         const message:Envelope={id:randomUUID(),origin:self,sender:"Unverified responder",text:"Assistance offered",timestamp:Date.now(),expiresAt:row.message.expiresAt,maxHops:stages[scope.stage].hops,hop:0,priority:"sos",group:GENERAL,scope};
@@ -556,7 +558,7 @@ socket.on("message", async (raw) => {
           searches.set(s.root,s);
           if(!(await sendStage(s,0))){searches.delete(s.root);throw Error("Could not store search");}
         }else if(payload.action==="geo-offer"){
-          const row=[...store.values()].filter(r=>r.message.scope?.root===payload.root&&r.message.scope.kind==="request").sort((a,b)=>b.message.scope!.stage-a.message.scope!.stage)[0];
+          const row=[...store.values()].filter(r=>r.message.scope?.root===payload.root&&r.message.scope?.kind==="request").sort((a,b)=>b.message.scope!.stage-a.message.scope!.stage)[0];
           if(!row||!row.message.scope||row.message.origin===self)throw Error("No received request");
           if(!allow("local:sos",policy.sos.burst,policy.sos.refill))throw Error("SOS rate limit exceeded");
           const scope:Scope={...row.message.scope,kind:"offer"};
@@ -634,6 +636,7 @@ wss.on("listening", () => {
 });
 
 pubsub.addEventListener("message", (event) => {
+  if (event.detail.type !== "signed") return;
   const raw = decoder.decode(event.detail.data.subarray());
   if (event.detail.topic === traceTopic) {
     try {
