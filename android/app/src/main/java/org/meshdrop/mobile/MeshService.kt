@@ -12,6 +12,7 @@ class MeshService : Service() {
     private val startup=java.util.concurrent.Executors.newSingleThreadExecutor()
     @Volatile private var stopping=false
     private var initializing=false
+    private var generation=0
     private var gnss:GnssLocation?=null
     private val listeners=java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
     fun subscribe(listener:()->Unit) { listeners.add(listener) }
@@ -30,11 +31,12 @@ class MeshService : Service() {
         if(engine==null && (!initializing || stopping)) {
             stopping=false
             initializing=true
+            val currentGeneration=++generation
             startup.execute {
                 try {
                     val ready=MeshEngine(this) { listeners.forEach { it() } }
                     android.os.Handler(mainLooper).post {
-                        if(stopping) ready.close() else {
+                        if(stopping || currentGeneration!=generation) ready.close() else {
                             engine=ready
                             gnss=GnssLocation(this,{ engine?.locationStatus(it) },{ engine?.updatePosition(it) }).also { it.start() }
                             listeners.forEach { it() }
@@ -46,7 +48,7 @@ class MeshService : Service() {
         return START_NOT_STICKY
     }
     fun stopCommunication() {
-        stopping=true; gnss?.stop(); gnss=null; engine?.close(); engine=null
+        generation++; stopping=true; gnss?.stop(); gnss=null; engine?.close(); engine=null
         stopForeground(STOP_FOREGROUND_REMOVE); listeners.forEach { it() }; stopSelf()
     }
     override fun onDestroy() { startup.shutdownNow(); stopCommunication(); listeners.clear(); super.onDestroy() }

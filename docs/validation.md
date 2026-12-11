@@ -22,7 +22,7 @@ The loopback integration test uses explicitly synthetic location fixtures. It do
 
 ## GitHub CI
 
-The first branch Android run failed on a BLE constructor reference. That was fixed, followed by local compilation, unit tests, lint and APK generation. Final revision CI is being checked; see the branch Actions history for the authoritative run and artifact.
+The first branch Android run failed on a BLE constructor reference. That was fixed, followed by local compilation, unit tests, lint and APK generation. Revision `8276ee0d30448d8c2638269f7538f146c14dea7e` passed both [desktop quality CI](https://github.com/someshhh-45/MeshDrop/actions/runs/48834948910) and [Android test/lint/APK CI](https://github.com/someshhh-45/MeshDrop/actions/runs/48834948932). The following small revision improves contact counts, guards stale service startup callbacks, and rechecks closure after an in-flight handshake. Local tests/builds were repeated for it; the branch Actions history records its own CI and artifact. APK signature verification with Android apksigner also passed.
 
 ## Physical results
 

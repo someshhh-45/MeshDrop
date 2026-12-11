@@ -34,7 +34,7 @@ const links=new Map<string,{endpoint:Endpoint;at:number}>();
 const events:{at:number;kind:string;id?:string;peer?:string}[]=[];
 const sockets=new Set<Socket>();
 const closure=(b:Body)=>(db.get<{expires:number}>('closed:'+b.requester+':'+b.root)?.expires??0)>Date.now();
-const eligible=(b:Body,fix:Fix|undefined)=>!!fix&&validFix(fix)&&b.dataset===dataset&&b.policy===policyDigest&&resolveRegion(position(b),boundaries)===b.region&&(!(routing.strictRegion||b.strictRegion)||resolveRegion(fix,boundaries)===b.region)&&distanceKm(position(b),fix)*1000+fix.accuracy+b.position[2]<=routing.categories[b.category][b.stage];
+const eligible=(b:Body,fix:Fix|undefined)=>(!['request','offer'].includes(b.kind)||!closure(b))&&!!fix&&validFix(fix)&&b.dataset===dataset&&b.policy===policyDigest&&resolveRegion(position(b),boundaries)===b.region&&(!(routing.strictRegion||b.strictRegion)||resolveRegion(fix,boundaries)===b.region)&&distanceKm(position(b),fix)*1000+fix.accuracy+b.position[2]<=routing.categories[b.category][b.stage];
 type Request={id:string;text:string;category:string;created:number;expires:number;stage:number;state:string;body?:Body;closure?:Body['kind']};
 function record(kind:string,id?:string,peer?:string){events.unshift({at:Date.now(),kind,id,peer});if(events.length>200)events.pop();}
 function rows(){return db.list<StoredPacket>('packet').filter(r=>r.expires>Date.now());}

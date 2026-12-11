@@ -20,14 +20,14 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
     private val worker=Executors.newSingleThreadScheduledExecutor()
     @Volatile private var fix:Position?=null
     @Volatile var status="Starting local network"; private set
-    @Volatile var peerCount=0; private set
+    val peerCount:Int get()=(discovery.endpoints()+directPeers.filterValues { System.currentTimeMillis()-it<=120000 }.keys).distinct().size
     @Volatile var locationStatus="Waiting for satellite positioning"; private set
     private val directPeers=java.util.concurrent.ConcurrentHashMap<InetSocketAddress,Long>()
     private val transport=MeshTransport(identity,{ currentPosition() },{ packet ->
         val now=System.currentTimeMillis()
         if(!admission.allow("packet:"+packet.origin,now,30)) false else receivePacket(packet,now)
     },{ packet,p -> eligible(packet,p) },policy,{ endpoint -> if(directPeers.size<64)directPeers[endpoint]=System.currentTimeMillis() })
-    private val discovery=LanDiscovery(context,"MeshDrop-"+identity.id.take(12),{ peerCount=it; notify() },{ status=it; notify() },"_meshdrop-app._tcp.")
+    private val discovery=LanDiscovery(context,"MeshDrop-"+identity.id.take(12),{ notify() },{ status=it; notify() },"_meshdrop-app._tcp.")
     private val direct=WifiDirectTransport(context,{ endpoint -> if(directPeers.size<64)directPeers[endpoint]=System.currentTimeMillis() },{ status=it; notify() })
     private val ble=BleDiscovery(context,{ endpoint -> if(directPeers.size<64)directPeers[endpoint]=System.currentTimeMillis() },{ status=it; notify() })
     private val retries=mutableMapOf<String,Pair<Int,Long>>()
@@ -41,6 +41,7 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
     fun updatePosition(value:Position) { if(value.reliable(System.currentTimeMillis()))fix=value; notify() }
     fun locationStatus(value:String) { locationStatus=value; notify() }
     private fun eligible(packet:MeshPacket,p:Position?):Boolean {
+        if(packet.kind in setOf("request","offer") && database.closed(packet.root,packet.requester,System.currentTimeMillis()))return false
         if(packet.body.optString("policy")!=configuration.digest || packet.body.getString("dataset")!=boundaries.dataset || boundaries.region(packet.position)!=packet.body.getString("region"))return false
         // Default distance geocast allows useful responders across administrative borders.
         if((configuration.strictRegion || packet.body.optBoolean("strictRegion",false)) && (p==null || boundaries.region(p)!=packet.body.getString("region")))return false
