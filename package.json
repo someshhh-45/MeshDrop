@@ -11,8 +11,9 @@
     "peer": "tsx network/peer.ts",
     "lab": "node scripts/lab.mjs",
     "test:geo": "tsx --test network/geo.test.ts",
-    "test": "tsx --test network/geo.test.ts network/rateLimiter.test.ts network/storage.test.ts",
-    "check": "npm run test && npm run build && npm run lint"
+    "test": "tsx --test network/geo.test.ts network/rateLimiter.test.ts network/storage.test.ts network/geography.test.ts",
+    "check": "npm run test && npm run build && npm run lint",
+    "boundaries:install": "node scripts/download-boundaries.mjs"
   },
   "dependencies": {
     "@chainsafe/libp2p-gossipsub": "^14.1.2",

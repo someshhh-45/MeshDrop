@@ -1,5 +1,6 @@
 
-import { eligible, labLocation, nextStage, stages, type Scope } from "./geo";
+import { eligible, labLocation, nextStage, stages, validCenter, type Scope, type Location } from "./geo";
+import {createLocationService} from "./location";
 import { policy, GENERAL, validGroup, isPriority, type Priority } from "./policy";
 import { createRateLimiter } from "./rateLimiter";
 import { writeAtomic, readArray } from "./storage";
@@ -25,11 +26,13 @@ const labPort = Number(process.env.MESH_BRIDGE_PORT ?? 8787);
 if (labMode && ![8787,8788,8789,8790].includes(labPort)) throw new Error("Lab bridge must be 8787–8790");
 const protocol = "/meshdrop/chat/1.0.0";
 const relayProtocol = "/meshdrop/bounded/6.0.0";
+const locationProtocol="/meshdrop/location/1.0.0";
 const traceTopic = "meshdrop/trace/1.0.0";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+const locations=createLocationService(process.env.MESH_BOUNDARIES ?? "data/india-adm1.geojson");
 const directory = join(".meshdrop", labMode ? "lab" : "peer", String(labPort));
 mkdirSync(directory, { recursive: true, mode: 0o700 });
 const keyFile = join(directory, "identity.key");
@@ -81,6 +84,7 @@ function saveGroups(){writeAtomic(groupFile,[...groups]);}
 function sendGroups(){for(const client of wss.clients)if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify({type:"groups",groups:[...groups]}));}
 const history = new Map<string, ChatMessage>();
 function deliverToBrowsers(message: ChatMessage) {
+  if(message.scope&&!scopeEligible(message.scope))return;
   if (history.has(message.id)) return;
   history.set(message.id, message);
   if (history.size > 500) history.delete(history.keys().next().value!);
@@ -111,7 +115,22 @@ function updateTopology() {
   topology.set(self, { id: self, neighbors: peer.getPeers().map(p => p.toString()), groups:[...groups], labPort:labMode?labPort:undefined, observedAt: Date.now() });
   for (const [id, row] of topology) if (Date.now() - row.observedAt > 20000) topology.delete(id);
 }
-function locationForPeer(id:string){const row=topology.get(id);return labMode&&row&&Date.now()-row.observedAt<=20000&&row.labPort!==undefined?labLocation(row.labPort):undefined;}
+function ownLocation(){return labMode?labLocation(labPort):locations.get();}
+function scopeEligible(scope:Scope){const here=ownLocation();return eligible(scope,here);}
+async function locationForPeer(id:string):Promise<Location|undefined>{
+  if(labMode){const row=topology.get(id);return row&&Date.now()-row.observedAt<=20000&&row.labPort!==undefined?labLocation(row.labPort):undefined;}
+  const target=peer.getPeers().find(p=>p.toString()===id);if(!target||!locations.get())return undefined;
+  try{
+    const stream=await peer.dialProtocol(target,locationProtocol,{signal:AbortSignal.timeout(3000)});
+    try{return await new Promise<Location|undefined>(resolve=>{
+      let buffer="",done=false;const decoder=new TextDecoder();
+      const finish=(value?:Location)=>{if(done)return;done=true;clearTimeout(timer);stream.removeEventListener("message",onMessage);stream.removeEventListener("close",onClose);resolve(value);};
+      const onClose=()=>finish();
+      const onMessage=(event:{data:{subarray():Uint8Array}})=>{buffer+=decoder.decode(event.data.subarray(),{stream:true});if(buffer.length>2048){finish();return;}if(!buffer.includes("\\n"))return;try{finish(locations.resolve(JSON.parse(buffer.split("\\n")[0])));}catch{finish();}};
+      const timer=setTimeout(()=>finish(),3000);stream.addEventListener("message",onMessage);stream.addEventListener("close",onClose);stream.send(encoder.encode("location\\n"));
+    });}finally{void stream.close().catch(()=>{});}
+  }catch{return undefined;}
+}
 function snapshot() {
   updateTopology();
   return JSON.stringify({ type: "monitor", nodes: [...topology.values()], activity, dtn: dtnStats(), security });
@@ -241,21 +260,21 @@ async function flush() {
   finally { flushing = false; }
 }
 const dtnTimer = setInterval(() => void flush(), 5000);
-type Search = { root:string; text:string; started:number; stage:number; paused:boolean };
+type Search = { root:string; text:string; started:number; stage:number; paused:boolean; center?:Location };
 const searches=new Map<string,Search>();
 const searchFile=join(directory,"geo-searches.json");
 function saveSearches(){writeAtomic(searchFile,[...searches.values()]);}
 for(const value of readArray(searchFile).slice(0,10)){
-  if(!labMode||!value||typeof value!=="object")continue;
+  if(!value||typeof value!=="object")continue;
   const s=value as Search;
-  if(typeof s.root==="string"&&/^[a-zA-Z0-9-]{1,64}$/.test(s.root)&&typeof s.text==="string"&&s.text.length<=4096&&Number.isFinite(s.started)&&s.started<=Date.now()&&Date.now()-s.started<30*60000&&Number.isInteger(s.stage)&&s.stage>=0&&s.stage<stages.length&&typeof s.paused==="boolean")searches.set(s.root,s);
+  if(typeof s.root==="string"&&/^[a-zA-Z0-9-]{1,64}$/.test(s.root)&&typeof s.text==="string"&&s.text.length<=4096&&Number.isFinite(s.started)&&s.started<=Date.now()&&Date.now()-s.started<30*60000&&Number.isInteger(s.stage)&&s.stage>=0&&s.stage<stages.length&&typeof s.paused==="boolean"&&(labMode||validCenter(s.center)&&s.center.mode==="gps"))searches.set(s.root,s);
 }
 function publishSearch(s:Search){for(const client of wss.clients)if(client.readyState===WebSocket.OPEN)client.send(JSON.stringify({type:"geo-search",...s}));}
 async function sendStage(s:Search, stage:number){
-  const center=labLocation(labPort);
-  if(!labMode||!center||s.paused)return false;
+  const center=s.center??(labMode?labLocation(labPort):undefined);
+  if(!center||s.paused||!ownLocation())return false;
   const scope:Scope={root:s.root,center,stage,kind:"request",requester:self};
-  const message:Envelope={id:s.root+"-"+stage,origin:self,sender:"Lab help request",text:s.text,timestamp:s.started,expiresAt:s.started+30*60000,maxHops:stages[stage].hops,hop:0,priority:"sos",group:GENERAL,scope};
+  const message:Envelope={id:s.root+"-"+stage,origin:self,sender:labMode?"Lab help request":"Local help request",text:s.text,timestamp:s.started,expiresAt:s.started+30*60000,maxHops:stages[stage].hops,hop:0,priority:"sos",group:GENERAL,scope};
   await signEnvelope(message,identity);
   if(!(await accept(message)))return false;
   s.stage=stage;saveSearches();publishSearch(s);return true;
@@ -272,14 +291,14 @@ async function expandSearches(){
 }
 const geoTimer=setInterval(()=>void expandSearches(),1000);
 async function forward(message: Envelope, previous?: string) {
-  if(message.scope&&(!labMode||!eligible(message.scope,labLocation(labPort))))return;
+  if(message.scope&&!scopeEligible(message.scope))return;
   if (message.hop >= message.maxHops || message.expiresAt <= Date.now()) return;
   const row = store.get(keyOf(message));
   if (!row) return;
   const next = { ...message, hop: message.hop + 1 };
   await Promise.allSettled(peer.getPeers().filter(p => p.toString() !== previous && p.toString() !== message.origin && !row.sent.includes(p.toString())).map(async target => {
     const id = target.toString();
-    if(message.scope&&!eligible(message.scope,locationForPeer(id)))return;
+    if(message.scope&&!eligible(message.scope,await locationForPeer(id)))return;
     const flight = keyOf(message) + ":" + id;
     if (inFlight.has(flight)) return;
     inFlight.add(flight);
@@ -320,7 +339,7 @@ async function forward(message: Envelope, previous?: string) {
   }));
 }
 async function accept(message: Envelope, previous?: string) {
-  if (!validEnvelope(message) || (message.scope&&(!labMode||!eligible(message.scope,labLocation(labPort))))) { security.invalid++; return false; }
+  if (!validEnvelope(message) || (message.scope&&!scopeEligible(message.scope))) { security.invalid++; return false; }
   if (!(await verifyEnvelope(message))) { security.invalid++; return false; }
   prune();
   const key = keyOf(message);
@@ -334,13 +353,28 @@ async function accept(message: Envelope, previous?: string) {
   store.set(key, { message, previous, sent: [], ackVersion: 3 });
   try { persist(); } catch (error) { store.delete(key); console.error("DTN storage failed:",error); return false; }
   security.verified++;
-  if(message.scope?.kind==="offer"&&message.scope.requester===self){const search=searches.get(message.scope.root);if(search&&message.origin!==self){search.paused=true;saveSearches();publishSearch(search);}}
+  if(message.scope?.kind==="offer"&&message.scope.requester===self){const search=searches.get(message.scope.root);if(search&&message.origin!==self&&message.scope.center.region===(search.center??labLocation(labPort))?.region){search.paused=true;saveSearches();publishSearch(search);}}
   deliverToBrowsers(message);
   observe(message.id, message.origin, previous ? "received" : "published", previous, message.hop, message.maxHops);
   if (message.hop === message.maxHops) observe(message.id, message.origin, "hop-limit", previous, message.hop, message.maxHops);
   else void forward(message, previous);
   return true;
 }
+await peer.handle(locationProtocol,async(stream,connection)=>{
+  const id=connection.remotePeer.toString();
+  let handled=false,buffer="";
+  stream.addEventListener("message",event=>{
+    if(handled)return;
+    buffer+=decoder.decode(event.data.subarray());
+    if(buffer.length>64){handled=true;void stream.close().catch(()=>{});return;}
+    if(!buffer.includes("\n"))return;
+    handled=true;
+    if(!labMode&&buffer==="location\n"&&allow("location:"+id,60,60,false)){
+      const fix=locations.get();
+      stream.send(encoder.encode(JSON.stringify(fix??null)+"\n"));
+    }else void stream.close().catch(()=>{});
+  });
+});
 await peer.handle(relayProtocol, async (stream, connection) => {
   let buffer = "";
   const decode = new TextDecoder();
@@ -410,7 +444,7 @@ wss.on("connection", (socket) => {
   for(const search of searches.values())socket.send(JSON.stringify({type:"geo-search",...search}));
   for(const row of outcomes.values())socket.send(JSON.stringify({type:"admission-status",...row}));
   for (const message of history.values()) {
-    if(!groups.has(message.group??GENERAL))continue;
+    if(!groups.has(message.group??GENERAL)||message.scope&&!scopeEligible(message.scope))continue;
     socket.send(JSON.stringify({ type: "message", message }));
   }
 
@@ -418,6 +452,31 @@ socket.on("message", async (raw) => {
   try {
     const payload = JSON.parse(raw.toString());
 
+    if(payload.type==="location-update"&&!labMode){
+      const fix=locations.update(payload.fix);
+      if(fix)for(const row of store.values())if(row.message.scope&&row.message.expiresAt>Date.now())deliverToBrowsers(row.message);
+      socket.send(JSON.stringify({type:"location-status",ready:!!fix,reason:fix?"Location ready":locations.ready?"Location unavailable, inaccurate or outside known boundaries":"Offline boundary dataset missing"}));
+      return;
+    }
+    if(payload.type==="location-clear"&&!labMode){locations.clear();return;}
+    if(payload.type==="geo-command"&&!labMode){
+      const reject=(reason:string)=>socket.send(JSON.stringify({type:"publish-rejected",reason}));
+      if(payload.action==="start"){
+        const center=locations.get();
+        if(!center){reject("Enable a fresh location and install offline boundaries before requesting scoped help.");return;}
+        if(typeof payload.text!=="string"||!payload.text.trim()||payload.text.length>4096||searches.size>=10||!allow("local:sos",policy.sos.burst,policy.sos.refill)){reject("Invalid request or search capacity reached");return;}
+        const s:Search={root:randomUUID(),text:payload.text.trim(),started:Date.now(),stage:0,paused:false,center};
+        searches.set(s.root,s);
+        if(!(await sendStage(s,0))){searches.delete(s.root);reject("Request was not stored");}
+      }else if(payload.action==="offer"){
+        const row=[...store.values()].filter(r=>r.message.scope?.root===payload.root&&r.message.scope.kind==="request"&&r.message.origin!==self&&r.message.expiresAt>Date.now()).sort((a,b)=>b.message.scope!.stage-a.message.scope!.stage)[0];
+        if(!row?.message.scope||!allow("local:sos",policy.sos.burst,policy.sos.refill)){reject("Request unavailable or rate limit reached");return;}
+        const scope:Scope={...row.message.scope,kind:"offer"};
+        const message:Envelope={id:randomUUID(),origin:self,sender:"Unverified responder",text:"Assistance offered",timestamp:Date.now(),expiresAt:row.message.expiresAt,maxHops:stages[scope.stage].hops,hop:0,priority:"sos",group:GENERAL,scope};
+        await signEnvelope(message,identity);if(!(await accept(message)))reject("Offer was not stored");
+      }else if(payload.action==="stop"){const s=searches.get(payload.root);if(s){s.paused=true;saveSearches();publishSearch(s);}}
+      return;
+    }
     if(payload.type==="group-command"){
       const id=payload.group;
       if(!validGroup(id)||!["join","leave"].includes(payload.action)){socket.send(JSON.stringify({type:"publish-rejected",reason:"Invalid incident ID"}));return;}

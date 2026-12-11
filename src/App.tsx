@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import {
   bridgePort,
+  bridgeCommand,
   publishLocalMessage,
   subscribeToMessages,
   subscribeToAdmission,
@@ -36,6 +37,11 @@ export default function App() {
 function PeerView() {
   const [messages, setMessages] = useState<MeshMessage[]>([]);
   const [draft, setDraft] = useState("");
+  const [locationEnabled,setLocationEnabled]=useState(false);
+  const [locationStatus,setLocationStatus]=useState("Location disabled");
+  const [search,setSearch]=useState<{root:string;stage:number;paused:boolean}|null>(null);
+  useEffect(()=>{const loc=(e:Event)=>setLocationStatus(String((e as CustomEvent).detail.reason));const geo=(e:Event)=>setSearch((e as CustomEvent).detail);window.addEventListener("meshdrop-location-status",loc);window.addEventListener("meshdrop-geo-search",geo);return()=>{window.removeEventListener("meshdrop-location-status",loc);window.removeEventListener("meshdrop-geo-search",geo);};},[]);
+  useEffect(()=>{if(!locationEnabled)return;if(!navigator.geolocation){setLocationStatus("Geolocation unsupported");return;}const id=navigator.geolocation.watchPosition(p=>{if(!bridgeCommand({type:"location-update",fix:{latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy,timestamp:p.timestamp}}))setLocationStatus("Bridge offline");},e=>{setLocationStatus(e.message);bridgeCommand({type:"location-clear"});},{enableHighAccuracy:true,maximumAge:10000,timeout:20000});return()=>{navigator.geolocation.clearWatch(id);bridgeCommand({type:"location-clear"});};},[locationEnabled]);
   const [groups,setGroups]=useState(["general"]);
   const [activeGroup,setActiveGroup]=useState("general");
   const [groupInput,setGroupInput]=useState("");
@@ -123,7 +129,12 @@ function PeerView() {
             </div>
           </div>
 
-          <p className="eyebrow section-label">INCIDENTS</p>
+          <p className="eyebrow section-label">GEOGRAPHIC ASSISTANCE</p>
+          <button type="button" onClick={()=>{setLocationEnabled(!locationEnabled);if(locationEnabled)setLocationStatus("Location disabled");}}>{locationEnabled?"Stop sharing location":"Enable location"}</button>
+          <p>{locationStatus}</p><p>Coordinates are shared with connected peers over encrypted links when requested; device reports are not independently verified.</p>
+          <button type="button" onClick={()=>{if(!draft.trim()){setRejection("Describe the assistance needed in the message field.");return;}if(bridgeCommand({type:"geo-command",action:"start",text:draft.trim()}))setDraft("");else setRejection("Bridge offline");}}>Request geographically scoped help</button>
+          {search&&<p>Search stage {search.stage+1} · {search.paused?"Paused":"Active"} <button type="button" onClick={()=>bridgeCommand({type:"geo-command",action:"stop",root:search.root})}>Pause</button></p>}
+          <p className="eyebrow section-label">OPTIONAL INCIDENT GROUPS</p>
           <div className="monitor-list">{groups.map(id=><button key={id} className="peer-row" onClick={()=>setActiveGroup(id)}>{id===activeGroup?"● ":""}{id}</button>)}</div>
           <input aria-label="Incident ID" placeholder="Incident ID (e.g. flood-demo)" value={groupInput} onChange={e=>setGroupInput(e.target.value)}/>
           <button type="button" className="send-button" onClick={()=>{const id=groupInput.trim().toLowerCase();if(id){changeGroup("join",id);setGroupInput("");}}}>Create / Join incident</button>
@@ -210,6 +221,7 @@ function PeerView() {
                     >
                       {message.text}
                     </div>
+                    {message.scope?.kind==="request"&&message.hop!==0&&<button type="button" onClick={()=>bridgeCommand({type:"geo-command",action:"offer",root:message.scope!.root})}>Offer assistance</button>}
                   </article>
                 );
               })

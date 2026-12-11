@@ -1,5 +1,6 @@
 // Lab-only geographic policy. Coordinates and region labels are simulated, not GPS.
-export type Location = { x: number; y: number; region: "A" | "B" };
+import {distanceKm, type GeographicLocation} from "./geography";
+export type Location = { x: number; y: number; region: "A" | "B"; mode?:undefined } | GeographicLocation;
 export type Scope = { root: string; center: Location; stage: number; kind: "request" | "offer"; requester: string };
 export const stages = [
   { after: 0, radius: 0.5, hops: 2 },
@@ -23,12 +24,20 @@ export function validScope(v: unknown): v is Scope {
     typeof s.requester === "string" && s.requester.length > 0 && s.requester.length <= 128 &&
     Number.isInteger(s.stage) && s.stage >= 0 && s.stage < stages.length &&
     (s.kind === "request" || s.kind === "offer") &&
-    !!s.center && Number.isFinite(s.center.x) && Number.isFinite(s.center.y) &&
-    (s.center.region === "A" || s.center.region === "B");
+    validCenter(s.center);
+}
+export function validCenter(c:unknown):c is Location {
+  if(!c||typeof c!=="object")return false;
+  const v=c as Location;
+  if(v.mode==="gps")return Number.isFinite(v.latitude)&&Math.abs(v.latitude)<=90&&Number.isFinite(v.longitude)&&Math.abs(v.longitude)<=180&&Number.isFinite(v.accuracy)&&v.accuracy>=0&&v.accuracy<=100&&Number.isFinite(v.timestamp)&&typeof v.region==="string"&&v.region.length>0&&v.region.length<=128&&typeof v.dataset==="string"&&/^[a-f0-9]{64}$/.test(v.dataset);
+  return v.mode===undefined&&Number.isFinite(v.x)&&Number.isFinite(v.y)&&(v.region==="A"||v.region==="B");
 }
 export function eligible(scope: Scope, location: Location | undefined): boolean {
-  return validScope(scope) && !!location && location.region === scope.center.region &&
-    Math.hypot(location.x - scope.center.x, location.y - scope.center.y) <= stages[scope.stage].radius;
+  if(!validScope(scope)||!location||!validCenter(location)||location.region!==scope.center.region)return false;
+  const center=scope.center;
+  if(center.mode==="gps"&&location.mode==="gps")return center.dataset===location.dataset&&distanceKm(center,location)+(center.accuracy+location.accuracy)/1000<=stages[scope.stage].radius;
+  if(center.mode===undefined&&location.mode===undefined)return Math.hypot(location.x-center.x,location.y-center.y)<=stages[scope.stage].radius;
+  return false;
 }
 export function nextStage(current: number, elapsed: number, paused: boolean): number | undefined {
   if (paused || current >= stages.length - 1) return undefined;

@@ -7,6 +7,8 @@ export type MeshMessage = {
   timestamp: number;
   maxHops?: number;
   priority?: Priority;
+  scope?: {root:string;kind:"request"|"offer";stage:number};
+  hop?:number;
   group?: string;
 };
 
@@ -51,6 +53,7 @@ function setMonitor(value: MonitorSnapshot) {
   for (const listener of monitorListeners) listener(value);
 }
 
+export function bridgeCommand(data:Record<string,unknown>){if(socket?.readyState!==WebSocket.OPEN)return false;socket.send(JSON.stringify(data));return true;}
 let socket: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -179,6 +182,7 @@ function connectToBridge() {
         text?:string;
       };
 
+      if(data.type==="location-status"||data.type==="geo-search")window.dispatchEvent(new CustomEvent("meshdrop-"+data.type,{detail:data}));
       if(data.type==="groups"&&Array.isArray(data.groups)){memberships=data.groups;for(const listener of groupListeners)listener(memberships);}
       if(data.type==="admission-status"&&data.id&&data.priority&&data.state&&typeof data.at==="number"){admissionStatuses.set(data.id,{id:data.id,priority:data.priority,group:data.group,state:data.state,at:data.at,text:data.text});if(admissionStatuses.size>100)admissionStatuses.delete(admissionStatuses.keys().next().value!);for(const listener of admissionListeners)listener([...admissionStatuses.values()]);}
       if (data.type === "publish-rejected") window.dispatchEvent(new CustomEvent("meshdrop-rejected",{detail:data.reason ?? "Message rejected"}));
