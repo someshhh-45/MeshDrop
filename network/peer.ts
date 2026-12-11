@@ -1,6 +1,6 @@
 
 import { createLibp2p } from "libp2p";
-import { generateKeyPair, privateKeyFromProtobuf, privateKeyToProtobuf } from "@libp2p/crypto/keys";
+import { generateKeyPair, privateKeyFromProtobuf, privateKeyToProtobuf, publicKeyFromProtobuf, publicKeyToProtobuf } from "@libp2p/crypto/keys";
 import { mdns } from "@libp2p/mdns";
 import { gossipsub } from "@libp2p/gossipsub";
 import { WebSocketServer, WebSocket } from "ws";
@@ -18,7 +18,7 @@ const labMode = process.env.MESH_LAB === "1";
 const labPort = Number(process.env.MESH_BRIDGE_PORT ?? 8787);
 if (labMode && ![8787,8788,8789,8790].includes(labPort)) throw new Error("Lab bridge must be 8787–8790");
 const protocol = "/meshdrop/chat/1.0.0";
-const relayProtocol = "/meshdrop/bounded/2.0.0";
+const relayProtocol = "/meshdrop/bounded/3.0.0";
 const traceTopic = "meshdrop/trace/1.0.0";
 
 const encoder = new TextEncoder();
@@ -36,8 +36,9 @@ async function loadIdentity() {
     catch (err) { if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err; return privateKeyFromProtobuf(readFileSync(keyFile)); }
   }
 }
+const identity = await loadIdentity();
 const peer = await createLibp2p({
-  privateKey: await loadIdentity(),
+  privateKey: identity,
   addresses: {
     listen: [labMode ? `/ip4/127.0.0.1/tcp/${labPort+1000}` : (process.env.MESH_LISTEN_ADDRESS ?? "/ip4/0.0.0.0/tcp/0")],
   },
@@ -62,11 +63,13 @@ const bridgePort = Number(
 const wss = new WebSocketServer({
   host: "127.0.0.1",
   port: bridgePort,
+  maxPayload: 32768,
+  verifyClient: ({ origin }) => !origin || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin),
 });
 
 
 type ChatMessage = { id: string; sender: string; text: string; timestamp: number; maxHops?: number };
-type Envelope = ChatMessage & { origin: string; hop: number; maxHops: number; expiresAt: number };
+type Envelope = ChatMessage & { origin: string; hop: number; maxHops: number; expiresAt: number; publicKey?: string; signature?: string };
 const history = new Map<string, ChatMessage>();
 function deliverToBrowsers(message: ChatMessage) {
   if (history.has(message.id)) return;
@@ -87,13 +90,54 @@ const topology = new Map<string, { id: string; neighbors: string[]; observedAt: 
 type Trace = { id: string; origin: string; observer: string; kind: string; timestamp: number; from?: string; hop?: number; maxHops?: number };
 const activity: Trace[] = [];
 const self = peer.peerId.toString();
+const security = { verified: 0, invalid: 0, duplicates: 0, rateLimited: 0, capacityRejected: 0 };
+const buckets = new Map<string, { tokens: number; time: number }>();
+function allow(key: string, capacity: number, perMinute: number) {
+  const now = Date.now();
+  if (buckets.size >= 2048 && !buckets.has(key)) {
+    for (const [k,v] of buckets) if (now-v.time>120000) buckets.delete(k);
+    if (buckets.size >= 2048) { security.rateLimited++; return false; }
+  }
+  const old = buckets.get(key);
+  const tokens = old ? Math.min(capacity, old.tokens+(now-old.time)*perMinute/60000) : capacity;
+  buckets.set(key,{tokens: Math.max(0,tokens-1),time:now});
+  if (tokens<1) { security.rateLimited++; return false; }
+  return true;
+}
+function signedBytes(m: Envelope) {
+  return encoder.encode(JSON.stringify(["meshdrop-v3",m.id,m.origin,m.sender,m.text,m.timestamp,m.expiresAt,m.maxHops]));
+}
+async function signEnvelope(m: Envelope) {
+  m.publicKey = Buffer.from(publicKeyToProtobuf(identity.publicKey)).toString("base64");
+  m.signature = Buffer.from(await identity.sign(signedBytes(m))).toString("base64");
+}
+async function verifyEnvelope(m: Envelope) {
+  try {
+    if (typeof m.publicKey !== "string" || m.publicKey.length>128 || typeof m.signature !== "string" || m.signature.length>128) return false;
+    const key = publicKeyFromProtobuf(Buffer.from(m.publicKey,"base64"));
+    if (key.type !== "Ed25519") return false;
+    // Ed25519 peer IDs inline the protobuf public key in an identity multihash.
+    const protobuf = publicKeyToProtobuf(key);
+    const hash = Uint8Array.from([0,protobuf.length,...protobuf]);
+    if (base58(hash) !== m.origin) return false;
+    return await key.verify(signedBytes(m),Buffer.from(m.signature,"base64"));
+  } catch { return false; }
+}
+function base58(bytes: Uint8Array) {
+  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  let n=0n; for(const byte of bytes) n=(n<<8n)+BigInt(byte);
+  let out=""; while(n>0n){out=alphabet[Number(n%58n)]+out;n/=58n;}
+  for(const byte of bytes){if(byte!==0)break;out="1"+out;}
+  return out;
+}
+
 function updateTopology() {
   topology.set(self, { id: self, neighbors: peer.getPeers().map(p => p.toString()), observedAt: Date.now() });
   for (const [id, row] of topology) if (Date.now() - row.observedAt > 20000) topology.delete(id);
 }
 function snapshot() {
   updateTopology();
-  return JSON.stringify({ type: "monitor", nodes: [...topology.values()], activity, dtn: dtnStats() });
+  return JSON.stringify({ type: "monitor", nodes: [...topology.values()], activity, dtn: dtnStats(), security });
 }
 function broadcastMonitor() {
   const data = snapshot();
@@ -114,7 +158,7 @@ pubsub.subscribe(traceTopic);
 
 type Stored = { message: Envelope; previous?: string; sent: string[]; ackVersion?: number };
 const store = new Map<string, Stored>();
-const file = join(directory, "messages.json");
+const file = join(directory, "signed-messages.json");
 const keyOf = (m: Envelope) => m.origin + ":" + m.id;
 let expiredCount = 0;
 function persist() {
@@ -133,8 +177,9 @@ try {
   if (!Array.isArray(rows)) throw new Error("Invalid message store");
   for (const row of rows.slice(0,500)) {
     if (validEnvelope(row.message) && Array.isArray(row.sent) && row.sent.every((s: unknown) => typeof s === "string")) {
-      if (row.message.hop === 0 && row.message.origin !== self) row.message.origin = self;
-      if (row.ackVersion !== 2) { row.sent = []; row.ackVersion = 2; }
+      if (!(await verifyEnvelope(row.message))) continue;
+      if (row.message.hop === 0 && row.message.origin !== self) continue;
+      if (row.ackVersion !== 3) { row.sent = []; row.ackVersion = 3; }
       store.set(keyOf(row.message), row);
       deliverToBrowsers(row.message);
     }
@@ -215,13 +260,19 @@ async function forward(message: Envelope, previous?: string) {
   }));
 }
 async function accept(message: Envelope, previous?: string) {
-  if (!validEnvelope(message)) return false;
+  if (!validEnvelope(message)) { security.invalid++; return false; }
+  if (!(await verifyEnvelope(message))) { security.invalid++; return false; }
   prune();
   const key = keyOf(message);
-  if (store.has(key)) return true;
-  if (store.size >= 500) return false;
-  store.set(key, { message, previous, sent: [], ackVersion: 2 });
+  if (store.has(key)) {
+    if (store.get(key)!.message.signature !== message.signature) { security.invalid++; return false; }
+    security.duplicates++; return true;
+  }
+  if (!allow("origin:"+message.origin,20,20)) return false;
+  if (store.size >= 500) { security.capacityRejected++; return false; }
+  store.set(key, { message, previous, sent: [], ackVersion: 3 });
   try { persist(); } catch (error) { store.delete(key); console.error("DTN storage failed:",error); return false; }
+  security.verified++;
   deliverToBrowsers(message);
   observe(message.id, message.origin, previous ? "received" : "published", previous, message.hop, message.maxHops);
   if (message.hop === message.maxHops) observe(message.id, message.origin, "hop-limit", previous, message.hop, message.maxHops);
@@ -232,19 +283,23 @@ await peer.handle(relayProtocol, async (stream, connection) => {
   let buffer = "";
   const decode = new TextDecoder();
   const previous = connection.remotePeer.toString();
+  let handled = false;
   stream.addEventListener("message", event => {
+    if (handled) return;
     buffer += decode.decode(event.data.subarray(), { stream: true });
-    if (buffer.length > 24000) { buffer = ""; void stream.close().catch(() => {}); return; }
+    if (buffer.length > 32768) { handled = true; security.invalid++; buffer = ""; void stream.close().catch(() => {}); return; }
     const end = buffer.indexOf("\n");
     if (end < 0) return;
+    handled = true;
+    if (!allow("link:"+previous,120,120)) { void stream.close().catch(()=>{}); return; }
     const frame = buffer.slice(0, end);
     buffer = "";
     try {
       const value = JSON.parse(frame);
       if (validEnvelope(value) && value.hop >= 1 && value.origin !== self && (value.hop !== 1 || value.origin === previous)) {
         void accept(value, previous).then(ok => { if (ok) stream.send(encoder.encode(JSON.stringify({ type: "ack", id: value.id, origin: value.origin, hop: value.hop }) + "\n")); }).catch(error => console.warn("ACK failed:", error));
-      }
-    } catch { /* invalid frame */ }
+      } else security.invalid++;
+    } catch { security.invalid++; }
   });
 });
 async function announceTopology() {
@@ -317,6 +372,7 @@ socket.on("message", async (raw) => {
       return;
     }
 
+    if (!allow("local",10,10)) { socket.send(JSON.stringify({type:"publish-rejected",id:payload.message.id,reason:"Local rate limit exceeded"})); broadcastMonitor(); return; }
     const incoming = payload.message;
 
     const message = {
@@ -336,8 +392,9 @@ socket.on("message", async (raw) => {
 
     const maxHops = incoming.maxHops ?? 3;
     const envelope: Envelope = { ...message, sender: String(message.sender).slice(0,128), origin: self, hop: 0, maxHops, expiresAt: Date.now() + 30 * 60000 };
-    if (!validEnvelope(envelope)) return;
-    await accept(envelope);
+    if (!validEnvelope(envelope)) { security.invalid++; return; }
+    await signEnvelope(envelope);
+    if (!(await accept(envelope))) socket.send(JSON.stringify({type:"publish-rejected",id:envelope.id,reason:"Message rejected by storage or security policy"}));
   } catch (error) {
     console.error("WebSocket publish failed:", error);
   }

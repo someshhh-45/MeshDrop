@@ -32,6 +32,8 @@ export default function App() {
 function PeerView() {
   const [messages, setMessages] = useState<MeshMessage[]>([]);
   const [draft, setDraft] = useState("");
+  const [rejection, setRejection] = useState("");
+  useEffect(()=>{const handler=(e:Event)=>setRejection(String((e as CustomEvent).detail)); window.addEventListener("meshdrop-rejected",handler);return()=>window.removeEventListener("meshdrop-rejected",handler);},[]);
   const [maxHops, setMaxHops] = useState(3);
   const [networkStatus, setNetworkStatus] =
     useState<NetworkStatus>("disconnected");
@@ -62,6 +64,7 @@ function PeerView() {
   }, []);
 
   function sendMessage(emergency = false) {
+    setRejection("");
     const text = draft.trim();
 
     if (!text) return;
@@ -223,6 +226,7 @@ function PeerView() {
             </button>
           </form>
 
+          {rejection && <p role="alert" className="sidebar-note">{rejection}</p>}
           <footer className="chat-footer">
             {networkStatus === "connected"
               ? "Connected to the local bridge. End-to-end peer delivery must be verified separately."

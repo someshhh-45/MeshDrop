@@ -26,7 +26,7 @@ const seenMessageIds = new Set<string>();
 const receivedMessages = new Map<string, MeshMessage>();
 const requestedPort = new URLSearchParams(window.location.search).get("bridge") ?? "8787";
 export const bridgePort = /^\d{4,5}$/.test(requestedPort) && Number(requestedPort) >= 1024 && Number(requestedPort) <= 65535 ? requestedPort : "8787";
-export type MonitorSnapshot = { dtn?: { stored: number; relayable: number; sentLinks: number; pendingLinks?: number; expired: number }; nodes: { id: string; neighbors: string[]; observedAt: number }[]; activity: { id: string; origin: string; observer: string; kind: string; timestamp: number; from?: string; hop?: number; maxHops?: number }[] };
+export type MonitorSnapshot = { security?: { verified: number; invalid: number; duplicates: number; rateLimited: number; capacityRejected: number }; dtn?: { stored: number; relayable: number; sentLinks: number; pendingLinks?: number; expired: number }; nodes: { id: string; neighbors: string[]; observedAt: number }[]; activity: { id: string; origin: string; observer: string; kind: string; timestamp: number; from?: string; hop?: number; maxHops?: number }[] };
 let monitor: MonitorSnapshot = { nodes: [], activity: [] };
 const monitorListeners = new Set<(value: MonitorSnapshot) => void>();
 export function subscribeToMonitor(listener: (value: MonitorSnapshot) => void) {
@@ -157,9 +157,13 @@ function connectToBridge() {
         nodes?: MonitorSnapshot["nodes"];
         activity?: MonitorSnapshot["activity"];
         dtn?: MonitorSnapshot["dtn"];
+        security?: MonitorSnapshot["security"];
+        reason?: string;
+        id?: string;
       };
 
-      if (data.type === "monitor" && Array.isArray(data.nodes) && Array.isArray(data.activity)) setMonitor({nodes: data.nodes, activity: data.activity, dtn: data.dtn});
+      if (data.type === "publish-rejected") window.dispatchEvent(new CustomEvent("meshdrop-rejected",{detail:data.reason ?? "Message rejected"}));
+      if (data.type === "monitor" && Array.isArray(data.nodes) && Array.isArray(data.activity)) setMonitor({nodes: data.nodes, activity: data.activity, dtn: data.dtn, security: data.security});
       if (
         typeof data.peerCount === "number" &&
         Number.isFinite(data.peerCount)
@@ -257,7 +261,6 @@ export function publishLocalMessage(
   };
 
   // Display immediately and publish through the bridge.
-  notifyListeners(message);
   sendToBridge(message);
 
   return message;
