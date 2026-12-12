@@ -43,7 +43,7 @@ Country, state and district publisher-simplified India datasets are bundled. See
 
 The active `routing-policy.json` selects ADM0/ADM1/ADM2, category radius stages, expansion interval, lifetime, hop safety cap, replication cap and strict-region behavior. The exact policy hash and dataset hash are checked before delivery. Deploy the same reviewed pack and policy to every device. `scripts/provision-native-boundaries.mjs` provisions publisher snapshots before offline operation.
 
-Default radii are 500/1000/2000/4000 m, expansion every 30 seconds, expiry after 30 minutes, up to eight hops and 16 acknowledged outgoing copies per stored packet. These are configurable engineering assumptions, not emergency-response standards. Defaults are identical across categories pending deployment review. Congestion pauses expansion; the maximum stage stops further expansion while bounded in-scope retries continue. Local replication caps are not a global distributed budget.
+See [flood operations](flood-operations.md) for the category-specific timing and distances. Requests expire after 30 minutes. Limits are eight hops and 16 acknowledged outgoing copies per stored packet. Congestion pauses expansion; the maximum stage stops further expansion while bounded in-scope retries continue. Local replication caps are not a global distributed budget.
 
 GPS fixes include timestamp, accuracy and mock indicators. Cached uncertainty grows at an assumed 2 m/s and expires within 60 seconds. Signatures authenticate reporting devices, not physical coordinates. Trusted anchors, independent ranging and robust spoofing resistance are unimplemented. Polygon/MultiPolygon queries handle holes, bounding-box filtering and conservative edge intersection with the uncertainty rectangle. Polar/antimeridian cases fail closed. Source simplification error is not quantified, so this is not a certified geofence.
 
@@ -57,11 +57,11 @@ Requester-signed acceptance/cancellation/resolution creates a persistent tombsto
 
 ## Identity, protocol and privacy
 
-Android signing keys are EC/P-256 keys in Android Keystore. Device ID is SHA-256 of X.509 public key bytes. Frames contain a four-byte big-endian length and UTF-8 JSON, bounded to 16 KiB. A UUID challenge elicits a signed timestamped location response and reverse challenge. The sender signs an exchange bound to that challenge. The receiver validates the immutable signed packet and geographic eligibility, stores it durably, then returns a signed ACK. Signature verification preserves exact signed JSON bytes across implementations.
+Android signing keys are EC/P-256 keys in Android Keystore. Device ID is SHA-256 of X.509 public key bytes. Frames contain a four-byte big-endian length and UTF-8 JSON, bounded to 16 KiB. A UUID challenge elicits a signed proof request. A valid signed proof precedes release of a location report with a fresh send challenge. The sender signs an exchange bound to that challenge. The receiver validates the immutable signed packet and geographic eligibility, stores it durably, then returns a signed ACK. Signature verification preserves exact signed JSON bytes across implementations.
 
 Public assistance announcements are signed but not link-encrypted in the native protocol. Local observers can read public content and routing metadata. Keep private personal information out of SOS announcements.
 
-Android private messages use Tink HPKE X25519/HKDF-SHA256/AES-256-GCM. Signed announcements/offers distribute recipient public keysets; the outer device signature supplies sender authentication. Users can compare full device fingerprints independently. Geographically eligible intermediate devices carry ciphertext. Recipient-signed receipts confirm decryption; a relay ACK only confirms storage. Conversations inherit the assistance scope and network expiry, while encrypted history remains for seven days. Automated key rotation/revocation and forward-secret ratcheting are not implemented. Desktop composition/decryption is not implemented, though desktop nodes can carry opaque private packets.
+Android private messages use Tink HPKE X25519/HKDF-SHA256/AES-256-GCM. Signed announcements/offers distribute recipient public keysets; the outer device signature supplies sender authentication. Users can compare full device fingerprints independently. Geographically eligible intermediate devices carry ciphertext. Recipient-signed receipts confirm decryption; a relay ACK only confirms storage. Conversations inherit the assistance scope and network expiry, while encrypted history remains for seven days. Android and desktop rotate HPKE keys after seven days and retain the previous generation for delayed messages. Desktop uses @hpke/core with the pinned Tink public-key and ciphertext format. This does not rotate signing identities, revoke compromised devices or implement forward-secret ratcheting.
 
 Hop fields are mutable relay metadata; malicious devices can modify them. Duplicate persistence, expiry, local quotas and connection limits provide additional bounds but do not eliminate Sybil attacks. A full independent protocol/security review remains required.
 
@@ -77,7 +77,7 @@ Desktop uses SQLite with AEAD-encrypted payloads and a file-permission-protected
 
 `trusted-authorities.json` is empty by default. Deployment administrators must independently provision genuine issuer public keys, permitted roles and revocation evidence. Credential import verifies issuer signature, exact device ID, expiry, authorized role and revocation status. Evidence older than seven days fails verification. `scripts/issue-responder.mjs` requires an existing P-256 issuer private key; no authority key or government identity is fabricated.
 
-Operational enrollment, credential revocation distribution and actual trust roots are external prerequisites. The desktop currently labels offers unverified. No credential claim should be inferred solely from owning a cryptographic device identity.
+Operational enrollment, credential revocation distribution and actual trust roots are external prerequisites. Desktop and Android both validate the signed credential against the installed authorities before displaying a role. No credential claim should be inferred solely from owning a cryptographic device identity.
 
 ## Verification boundary
 

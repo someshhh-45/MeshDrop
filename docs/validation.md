@@ -33,3 +33,11 @@ All physical tests remain **Blocked / not performed**: there are no attached pho
 Local `npm run check` passed with 20 backend tests, 3 probe tests, type checks, the frontend build and lint. The desktop process test uses a real loopback connection and synthetic fixes. It checks that a wrong challenge proof disconnects, verifies cancellation, stops and relaunches the desktop process against the same database, verifies the persisted identity and cancellation, checks that location was cleared, then resubmits a late offer after restoring a valid location. The late offer must be rejected. Codec tests also reject malformed signed fields and trailing bytes in a signing key.
 
 This evidence covers a controlled desktop restart. It does not exercise an abrupt power loss, Android process death, an actual radio partition or a field deployment.
+
+## Flood workflow revision
+
+- Local npm run check passed 23 backend tests plus 3 probe tests, type checking, production build and lint. The loopback exchange now includes private chat and signed receipt handling. Additional tests cover HPKE key retirement, context binding, offline credential rejection and indexed geometry.
+- A separate two-way interoperability check used Python Tink 1.16.1 with the pinned HPKE template and the Node desktop codec. Each endpoint decrypted the other's fixture. This does not test a physical Android keystore.
+- A local Chromium smoke test on a 390 × 844 viewport denied location, confirmed a flood request, observed it locally, cancelled it and opened all five tabs without horizontal overflow. No emergency call or external SOS was made.
+- A local microbenchmark of 100 lookups of the same Bengaluru fixture against the ADM1 pack went from about 614 ms to 91 ms with bounding boxes. This is one synthetic run, not a field performance claim.
+- Selected pack audit passed. Optional packs failed label/count checks. See [operations](flood-operations.md) for findings and release requirements.

@@ -1,0 +1,37 @@
+.native {
+  color-scheme: dark;
+  max-width: 880px;
+  margin: auto;
+  padding: clamp(16px, 4vw, 40px);
+  color: #dfebf7;
+  font: 1rem/1.55 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.native :is(h1,h2,h3) {color: #f4f8ff; margin: 0; letter-spacing: -.025em; line-height: 1.15}
+.native h1 {font-size: 1.8rem}
+.native h2 {font-size: 1.55rem; margin-bottom: 1.25rem}
+.native h3 {font-size: 1.05rem; margin-top: .6rem}
+.native p {margin: .8rem 0; color: #c5d3e0}
+.native header {display:flex; justify-content:space-between; flex-wrap:wrap; gap:12px; align-items:center; margin-bottom:22px}
+.native header p {max-width:26rem; font-size:.9rem; margin:4px 0}
+.native [role=status], .native summary {color:#91ebd1}
+.native nav {padding-bottom: 20px}
+.native :is(button,input,textarea,select) {
+  background: #172637; color: #ecf4ff; border: 1px solid #3a536c;
+  min-height: 46px; border-radius: 10px; padding: 10px 16px; font: inherit; max-width: 100%;
+}
+.native button {font-weight:600}
+.native button[aria-pressed=true], .native button:hover:enabled {background: #a4efda; color:#102734}
+.native button:disabled {opacity: .55; cursor: not-allowed}
+.native :focus-visible {outline: 3px solid #ffd685; outline-offset: 3px}
+.native section {background: #101b29; border:1px solid #283c51; border-radius: 18px; padding: clamp(16px, 4vw, 32px)}
+.native :is(article,form,details) {border-top: 1px solid #314255; padding: 20px 0}
+.native section button {margin: 4px 8px 4px 0}
+.native :is(input,textarea) {width:100%; margin: 8px 0; background: #09131f}
+.native select {margin-left: .5rem}
+.native summary {cursor:pointer}
+@media(max-width:560px){
+  .native nav {gap: 6px !important}
+  .native nav button {flex:1; padding: 8px}
+  .native section button {width:100%}
+}

@@ -26,7 +26,7 @@ Automated evidence is recorded separately in validation.md. Physical validation 
 | Multi-hop and DTN | Durable bounded forwarding, duplicate detection, backoff, retry after reconnection | Implemented but unverified | Three/four physical devices; congestion and partition tests |
 | Persistent identity | EC signing key in Android Keystore | Implemented but unverified | Key loss, hardware-backed availability, rotation |
 | Signed reports and replay | Bidirectional UUID challenge, signed timestamp and signed envelope | In progress | Independent location evidence, movement plausibility, formal protocol review |
-| E2E private communications | PrivateMessages Tink HPKE, signed keysets, encrypted local history and recipient receipts | In progress | Device integration, key rotation/revocation, ratcheting, desktop composition and protocol review |
+| E2E private communications | PrivateMessages Tink HPKE, signed keysets, encrypted local history and recipient receipts | In progress | Device integration, signing key revocation, ratcheting, cross-platform device tests and protocol review |
 | Encrypted database | MeshDatabase SQLCipher + DatabaseKey Keystore wrapping, legacy migration, seven-day retention | Implemented but unverified | Device migration/corruption tests; flash deletion cannot guarantee erasure |
 | Responder authentication | ResponderCredentials, issuer tool, import UI, roles/expiry/revocation checks | In progress | Real trust roots and enrollment not supplied; empty authority list by default |
 | Admission control | Bounded frames, peers, workers, queues, local rate and storage limits | Implemented but unverified | Adversarial load and Sybil risk evaluation |
@@ -34,7 +34,7 @@ Automated evidence is recorded separately in validation.md. Physical validation 
 | Desktop dashboard | Existing actual topology/activity retained | In progress | Native-compatible public assistance client and monitoring now added; physical cross-platform test remains |
 | Strict backend types | tsconfig.backend.json added to check; restore and signed-event fixes | Automated tests passed | Further runtime decoder hardening |
 | Automated tests | Existing suite plus envelope lifetime and Kotlin policy tests | In progress | Native database/security/transport integration tests |
-| CI/APK | Android test/lint/assemble workflow and deterministic npm installation | In progress | Actual branch CI outcomes and installable artifact |
+| CI/APK | Android test/lint/assemble workflow and deterministic npm installation | In progress | Debug APK available via Actions. Release signing and device install pending |
 | Physical validation | See physical-test-matrix.md | Blocked | One phone+laptop, then three/four phones |
 | Complete production application | All requirements above | In progress | All unresolved requirements; not production-ready |
 
@@ -42,4 +42,9 @@ Automated evidence is recorded separately in validation.md. Physical validation 
 
 Native protocol signatures now preserve exact signed bytes across Android/Node JSON parsers. `network/native/desktop.integration.test.ts` covers the native desktop public-request workflow, actual loopback socket exchange, excluded location and cancellation suppression using synthetic fixtures. `NativeProtocolTest` checks a desktop-signed fixture on the Android codec and HPKE wrong-recipient/context rejection. These are not real-phone results. Read validation.md for final local/CI outcomes.
 
-Outstanding acceptance items include physical radio/GNSS/database validation, real responder trust provisioning, trusted anchors/ranging, current authoritative boundary review, local administrative packs, full desktop private conversations, conversation-key rotation/revocation, broader fault/load/security tests and production release signing. The entire requested specification is not accepted and complete.
+Outstanding acceptance items include physical radio/GNSS/database validation, real responder trust provisioning, trusted anchors/ranging, current authoritative boundary review, local administrative packs, physical verification of desktop conversations and HPKE rotation, credential revocation delivery, broader fault/load/security tests and production release signing. The entire requested specification is not accepted and complete.
+
+
+## Flood workflow revision
+
+Desktop and Android now have a flood shortcut, separate India dialer access and urgent search timing. Both support private message composition, decryption receipts, periodic HPKE key replacement and offline credential verification. Android adds opt-in notifications. See [operational checks](flood-operations.md). These changes remain in progress pending hardware and deployment verification. The ADM0 label and ADM2 count discrepancies block those optional packs. ADM1 still requires geographic review. No ordinary key holder is an enrolled authority.

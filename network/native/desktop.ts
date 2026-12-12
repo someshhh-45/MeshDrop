@@ -163,6 +163,9 @@ wss.on('connection',ws=>{
    if(r.closure&&v.outcome!=='resolved')throw Error('Request already closed');
    r.closure=v.outcome as Body['kind'];r.state=String(v.outcome);db.put('request:'+r.id,'request',r);if(r.body)emit(r,r.closure);
   }
+  if(v.type==='private'||v.type==='request'||v.type==='offer'){
+   ws.send(JSON.stringify({type:'saved',message:'Saved on this device. Delivery has not been confirmed.'}));
+  }
   broadcast();
  }catch(e){ws.send(JSON.stringify({type:'error',message:e instanceof Error?e.message:'Operation failed'}));}});
 });

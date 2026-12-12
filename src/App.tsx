@@ -30,7 +30,9 @@ function statusLabel(status: NetworkStatus) {
 }
 
 export default function App() {
-  return window.location.pathname === "/native" ? <NativeDesktop /> : window.location.pathname === "/admin" ? <Admin /> : <PeerView />;
+  if (window.location.pathname === "/admin") return <Admin />;
+  if (window.location.pathname === "/lab" || new URLSearchParams(window.location.search).has("bridge")) return <PeerView />;
+  return <NativeDesktop />;
 }
 
 function PeerView() {

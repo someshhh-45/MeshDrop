@@ -6,6 +6,10 @@ This branch adds a native Android assistance workflow using GPS, bundled offline
 
 **Upgrade both peers together.** The signed location challenge introduced in revision `4eed1aa` changes the wire exchange. Earlier builds cannot participate. Any participating key holder can request location. Public traffic can be observed on the LAN. See [protocol and privacy limits](docs/native-application.md#coordinated-protocol-upgrade).
 
+## Flood assistance
+
+Start with **Flood SOS** on Android or the desktop home page. Review the public location notice and confirm. Typing is optional. The 112 link opens a dialer in India and is separate from mesh delivery. [Field workflow, routing defaults and release checks](docs/flood-operations.md).
+
 ## Android
 
 Open `android/` in Android Studio with JDK 17 and Android SDK 36, or run:
@@ -27,7 +31,7 @@ npm run native:desktop
 npm run dev
 ```
 
-Open the Vite URL with `/native`. This client exchanges signed assistance requests, offers and closure records with the Android protocol. Browser location is required and may be unavailable offline. It does not invent GPS. Private message composition currently runs on Android only.
+Open the Vite URL with `/native`. This client exchanges signed assistance requests, offers and closure records with the Android protocol. Browser location is required and may be unavailable offline. It does not invent GPS. Messages supports encrypted composition and recipient receipts. Use the default local Vite ports 5173 or 4173. The native view is also the default at /.
 
 Read [data licenses](docs/DATA-LICENSES.md). Country, state and district snapshots are bundled; deployment must review their age and accuracy.
 
@@ -42,6 +46,6 @@ npm run peer
 npm run dev
 ```
 
-The desktop client uses Node/libp2p and a localhost browser bridge. `npm run lab` explicitly launches synthetic regression peers; these are never proof of physical-device communication. The previous `npm run mobile:test` command tests the old probe protocol, not the new Android application protocol.
+The legacy view at /lab uses Node/libp2p and a localhost browser bridge. `npm run lab` explicitly launches synthetic regression peers; these are never proof of physical-device communication. The previous `npm run mobile:test` command tests the old probe protocol, not the new Android application protocol.
 
 The full requested specification is preserved in [task-specification.md](docs/task-specification.md). See the matrix for unresolved requirements instead of treating a successful build as production acceptance.
