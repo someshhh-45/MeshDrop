@@ -28,3 +28,12 @@ dist-ssr
 
 # Downloaded desktop boundary packs
 data/
+
+# Deployment secrets and signed outputs
+*.jks
+*.keystore
+*.p12
+*.pem
+*.apk
+*.idsig
+.env

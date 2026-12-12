@@ -46,11 +46,12 @@ class MeshEngine(private val context: Context, private val alert:(String)->Unit,
         val version=android.os.Build.VERSION.SDK_INT
         if(version<31 || listOf("BLUETOOTH_SCAN","BLUETOOTH_CONNECT","BLUETOOTH_ADVERTISE").all {
                 context.checkSelfPermission("android.permission."+it)==android.content.pm.PackageManager.PERMISSION_GRANTED
-            })
-        runCatching { ble.start() }.onFailure { status="BLE permission unavailable; using Wi-Fi" }
-        if(version<33 || context.checkSelfPermission("android.permission.NEARBY_WIFI_DEVICES")==android.content.pm.PackageManager.PERMISSION_GRANTED)
-        runCatching { direct.start() }.onFailure { status="Wi-Fi Direct permission unavailable; using LAN" }
-
+            }) {
+            runCatching { ble.start() }.onFailure { status="BLE permission unavailable; using Wi-Fi" }
+        }
+        if(version<33 || context.checkSelfPermission("android.permission.NEARBY_WIFI_DEVICES")==android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            runCatching { direct.start() }.onFailure { status="Wi-Fi Direct permission unavailable; using LAN" }
+        }
     }
     fun currentPosition():Position?=fix?.cached(System.currentTimeMillis())
     fun updatePosition(value:Position) { if(value.reliable(System.currentTimeMillis()))fix=value; notify() }

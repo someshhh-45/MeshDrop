@@ -22,6 +22,8 @@ function insideRing(x:number,y:number,ring:Point[]){
   }
   return inside;
 }
+// Index validated, immutable offline packs only. Ad-hoc polygons still use the full scan.
+const bounds=new WeakMap<Polygon,{west:number;east:number;south:number;north:number}>();
 export function parseBoundaries(input:unknown):Boundary[]{
   if(!input||typeof input!=="object")throw Error("Invalid boundary collection");
   const obj=input as {type?:unknown;features?:unknown};
@@ -34,6 +36,14 @@ export function parseBoundaries(input:unknown):Boundary[]{
     const polygons=f.geometry?.type==="Polygon"?[f.geometry.coordinates]:f.geometry?.type==="MultiPolygon"?f.geometry.coordinates:null;
     if(!Array.isArray(polygons)||!polygons.length)throw Error("Unsupported boundary geometry");
     for(const poly of polygons){if(!Array.isArray(poly)||!poly.length)throw Error("Invalid polygon");for(const ring of poly){if(!Array.isArray(ring)||ring.length<4||ring.some((v:unknown)=>!Array.isArray(v)||v.length<2||!Number.isFinite(v[0])||!Number.isFinite(v[1])||Math.abs(v[0])>180||Math.abs(v[1])>90)||ring[0][0]!==ring.at(-1)[0]||ring[0][1]!==ring.at(-1)[1])throw Error("Invalid ring");}}
+    for(const polygon of polygons as Polygon[]){
+      let west=180,east=-180,south=90,north=-90;
+      for(const ring of polygon)for(const [i,[x,y]] of ring.entries()){
+        if(i&&Math.abs(x-ring[i-1][0])>180)throw Error('Unsupported antimeridian crossing');
+        west=Math.min(west,x);east=Math.max(east,x);south=Math.min(south,y);north=Math.max(north,y);
+      }
+      bounds.set(polygon,{west,east,south,north});
+    }
     return {id,polygons:polygons as Polygon[]};
   });
 }
@@ -55,13 +65,17 @@ export function resolveRegion(f:Fix,boundaries:Boundary[]):string|undefined{
  if(Math.abs(x)+dx>=180)return undefined;
  const matches:string[]=[];
  for(const b of boundaries){
+  let inside=false;
   for(const poly of b.polygons){
+   const box=bounds.get(poly);
+   if(box&&(x+dx<box.west||x-dx>box.east||y+dy<box.south||y-dy>box.north))continue;
    for(const ring of poly)for(let i=1;i<ring.length;i++){
     if(Math.abs(ring[i][0]-ring[i-1][0])>180)return undefined;
     if(crossesBox(ring[i-1],ring[i],x,y,dx,dy))return undefined;
    }
+   if(insideRing(x,y,poly[0])&&!poly.slice(1).some(r=>insideRing(x,y,r)))inside=true;
   }
-  if(b.polygons.some(p=>insideRing(x,y,p[0])&&!p.slice(1).some(r=>insideRing(x,y,r))))matches.push(b.id);
+  if(inside)matches.push(b.id);
  }
  return matches.length===1?matches[0]:undefined;
 }
