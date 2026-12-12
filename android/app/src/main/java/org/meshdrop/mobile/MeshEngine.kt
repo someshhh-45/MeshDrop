@@ -65,14 +65,15 @@ class MeshEngine(private val context: Context, private val alert:(String)->Unit,
     }
     fun searchRadius(category:String,stage:Int)=configuration.forCategory(category).radii[stage].toInt()
     @Synchronized fun request(category:String,text:String) {
-        val existing=database.requests().any {
+        val saved=database.requests()
+        val existing=saved.any {
             it.getString("text")==text.trim() && it.getString("category")==category &&
             it.getLong("expires")>System.currentTimeMillis() && !it.has("closure")
         }
         if(existing)return
         require(category in setOf("Medical","Rescue","Supplies","Other") && text.trim().length in 1..1000)
-        require(database.requests().size<100) { "Saved request storage full; retention cleanup is pending" }
-        require(database.requests().count { it.getString("state") !in Lifecycle.terminal.map { s -> s.name } }<10) { "Active request limit reached" }
+        require(saved.size<100) { "Saved request storage full; retention cleanup is pending" }
+        require(saved.count { it.getString("state") !in Lifecycle.terminal.map { s -> s.name } }<10) { "Active request limit reached" }
         require(admission.allow("local-request",System.currentTimeMillis(),3)) { "Please wait before creating another request" }
         val now=System.currentTimeMillis()
         database.saveRequest(JSONObject().put("id",UUID.randomUUID().toString()).put("category",category).put("text",text.trim())
@@ -81,12 +82,14 @@ class MeshEngine(private val context: Context, private val alert:(String)->Unit,
     }
     private fun emit(r:JSONObject,kind:String,text:String,stage:Int):Boolean {
         val root=r.getString("id")
-        val body=JSONObject().put("version",1).put("id",UUID.nameUUIDFromBytes((identity.id+root+kind+stage).toByteArray()).toString())
+        val packetId=UUID.nameUUIDFromBytes((identity.id+root+kind+stage).toByteArray()).toString()
+        if(database.hasPacket(packetId))return true
+        val body=JSONObject().put("version",1).put("id",packetId)
             .put("root",root).put("origin",identity.id).put("requester",identity.id).put("kind",kind).put("text",text)
             .put("category",r.getString("category")).put("created",r.getLong("created")).put("expires",r.getLong("expires"))
             .put("position",r.getJSONArray("position")).put("stage",stage).put("dataset",r.getString("dataset")).put("region",r.getString("region"))
             .put("strictRegion",configuration.strictRegion).put("policy",configuration.digest).put("encryptionKey",privateMessages.publicKey)
-        if(database.packets(System.currentTimeMillis()).any { it.id==body.getString("id") })return true
+        if(r.has("acceptedOffer"))body.put("acceptedOffer",r.getString("acceptedOffer"))
         return database.store(MeshPacket.signed(body,identity),System.currentTimeMillis())
     }
     private fun tick() {
@@ -129,7 +132,7 @@ class MeshEngine(private val context: Context, private val alert:(String)->Unit,
         val live=database.packets(now).sortedBy { when {
             it.kind in setOf("accepted","cancelled","resolved") -> 0
             it.kind in setOf("offer","receipt","chat") -> 1
-            it.body.getString("category") in setOf("Rescue","Medical") -> 2
+            it.category in setOf("Rescue","Medical") -> 2
             else -> 3
         } }
         var attempts=0

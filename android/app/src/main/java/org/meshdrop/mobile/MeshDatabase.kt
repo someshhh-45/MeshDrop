@@ -8,6 +8,9 @@ import org.json.JSONObject
 
 /** Full SQLCipher database encryption plus row-bound Keystore AEAD payloads. */
 class MeshDatabase(private val context: Context, private val identity: DeviceIdentity) : SQLiteOpenHelper(context,"meshdrop-v2.db",DatabaseKey.load(context,identity),null,1,0,null,null,true) {
+    // Synchronized access below. Packet IDs are immutable until expiry.
+    private val livePackets=mutableMapOf<String,MeshPacket>()
+    private val requestCache=mutableMapOf<String,String>()
     init { migrateLegacy() }
     private fun migrateLegacy() {
         val legacy=context.getDatabasePath("meshdrop.db")
@@ -62,26 +65,40 @@ class MeshDatabase(private val context: Context, private val identity: DeviceIde
     @Synchronized fun conversations():List<JSONObject> = readableDatabase.rawQuery("SELECT id,payload FROM conversations ORDER BY at",null).use { c ->
         buildList { while(c.moveToNext())add(JSONObject(identity.decrypt(c.getBlob(1),"conversation:"+c.getString(0)))) }
     }
+    @Synchronized fun recentMessages(offset:Int):List<JSONObject> =
+        readableDatabase.rawQuery("SELECT id,payload FROM conversations ORDER BY at DESC,rowid DESC LIMIT 11 OFFSET ?",arrayOf(offset.toString())).use { c ->
+            buildList { while(c.moveToNext())add(JSONObject(identity.decrypt(c.getBlob(1),"conversation:"+c.getString(0)))) }
+        }
     @Synchronized fun prune(now:Long) {
+        livePackets.entries.removeAll { it.value.expires<=now }
         val db=writableDatabase
         db.delete("packets","expires<=?",arrayOf(now.toString()))
         db.delete("closures","expires<=?",arrayOf(now.toString()))
         db.delete("conversations","at<?",arrayOf((now-7*86400000L).toString()))
-        for(r in requests())if(r.getLong("expires")<now-7*86400000L)db.delete("requests","id=?",arrayOf(r.getString("id")))
+        for(r in requests())if(r.getLong("expires")<now-7*86400000L){ requestCache.remove(r.getString("id")); db.delete("requests","id=?",arrayOf(r.getString("id"))) }
     }
     @Synchronized fun requests(): List<JSONObject> = readableDatabase.rawQuery("SELECT id,payload FROM requests",null).use { c ->
-        buildList { while(c.moveToNext()) add(JSONObject(identity.decrypt(c.getBlob(1),"request:"+c.getString(0)))) }
+        buildList { while(c.moveToNext()) {
+            val id=c.getString(0)
+            add(JSONObject(requestCache.getOrPut(id) { identity.decrypt(c.getBlob(1),"request:$id") }))
+        } }
     }
     @Synchronized fun saveRequest(value: JSONObject) {
         val id=value.getString("id")
+        val serialized=value.toString()
+        if(requestCache[id]==serialized)return
         writableDatabase.insertWithOnConflict("requests",null,ContentValues().apply {
-            put("id",id); put("payload",identity.encrypt(value.toString(),"request:$id"))
+            put("id",id); put("payload",identity.encrypt(serialized,"request:$id"))
         },SQLiteDatabase.CONFLICT_REPLACE).also { check(it != -1L) }
+        requestCache[id]=serialized
     }
     @Synchronized fun closed(root: String, requester: String, now: Long): Boolean = readableDatabase.rawQuery(
         "SELECT 1 FROM closures WHERE root=? AND requester=? AND expires>?",arrayOf(root,requester,now.toString())).use { it.moveToFirst() }
     @Synchronized fun packets(now: Long): List<MeshPacket> = readableDatabase.rawQuery("SELECT id,payload FROM packets WHERE expires>? ORDER BY rowid",arrayOf(now.toString())).use { c ->
-        buildList { while(c.moveToNext()) add(MeshPacket.parse(JSONObject(identity.decrypt(c.getBlob(1),"packet:"+c.getString(0))))) }
+        buildList { while(c.moveToNext()) {
+            val id=c.getString(0)
+            add(livePackets.getOrPut(id) { MeshPacket.parse(JSONObject(identity.decrypt(c.getBlob(1),"packet:$id"))) })
+        } }
     }
     @Synchronized fun hasPacket(id:String):Boolean =
         readableDatabase.rawQuery("SELECT 1 FROM packets WHERE id=?",arrayOf(id)).use { it.moveToFirst() }
@@ -106,6 +123,7 @@ class MeshDatabase(private val context: Context, private val identity: DeviceIde
                     put("root",packet.root); put("requester",packet.requester); put("expires",packet.expires)
                 },SQLiteDatabase.CONFLICT_REPLACE)
             }
+            livePackets.remove(packet.id)
             db.setTransactionSuccessful(); return true
         } finally { db.endTransaction() }
     }

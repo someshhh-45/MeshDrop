@@ -7,15 +7,18 @@ import java.io.DataOutputStream
 import java.util.UUID
 
 data class MeshPacket(val signedBody: String, val key: String, val signature: String, val hop: Int = 0) {
+    // Keep parsed fields private. Callers that edit a body receive a fresh copy.
+    private val fields by lazy { JSONObject(signedBody) }
     val body get() = JSONObject(signedBody)
-    val id get() = body.getString("id")
-    val origin get() = body.getString("origin")
-    val root get() = body.getString("root")
-    val requester get() = body.getString("requester")
-    val kind get() = body.getString("kind")
-    val expires get() = body.getLong("expires")
-    val stage get() = body.getInt("stage")
-    val position get() = position(body.getJSONArray("position"))
+    val category get() = fields.getString("category")
+    val id get() = fields.getString("id")
+    val origin get() = fields.getString("origin")
+    val root get() = fields.getString("root")
+    val requester get() = fields.getString("requester")
+    val kind get() = fields.getString("kind")
+    val expires get() = fields.getLong("expires")
+    val stage get() = fields.getInt("stage")
+    val position get() = position(fields.getJSONArray("position"))
     fun encode(): JSONObject = JSONObject().put("body", signedBody).put("key",key).put("signature",signature).put("hop",hop)
     fun valid(now: Long, policy: SearchPolicy): Boolean = runCatching {
         val created = body.getLong("created")
