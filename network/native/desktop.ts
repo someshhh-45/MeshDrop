@@ -52,9 +52,13 @@ const server=createServer(socket=>{
  const frames=new Frames(socket);
  void(async()=>{
   const hello=await frames.read() as {nonce?:unknown};if(typeof hello.nonce!=='string'||hello.nonce.length!==36)throw Error('Invalid challenge');
+  const proof=randomUUID();
+  frames.write(signed({type:'challenge',nonce:hello.nonce,proof,time:Date.now()},key,publicKey));
+  const participant=verifyResponse(await frames.read(),proof,'authenticate');
+  if(participant.data.server!==self||participant.peer===self||!limiter.allow('proof:'+participant.peer,30,30))throw Error('Invalid participant');
   const challenge=randomUUID(),fix=here();frames.write(signed({type:'location',nonce:hello.nonce,challenge,time:Date.now(),...(fix?{position:[fix.latitude,fix.longitude,fix.accuracy,fix.timestamp]}:{})},key,publicKey));
   const response=verifyResponse(await frames.read(),challenge,'send');
-  if(!limiter.allow('link:'+response.peer,30,30))throw Error('Rate limit');
+  if(response.peer!==participant.peer||!limiter.allow('link:'+response.peer,30,30))throw Error('Rate limit');
   const decoded=decode(response.data.packet);if(!decoded)throw Error('Invalid packet');
   const accepted=accept(decoded.wire);
   if(links.size<64)links.set(response.peer,{endpoint:{host:socket.remoteAddress!.replace('::ffff:',''),port:42420},at:Date.now()});
@@ -67,8 +71,12 @@ async function send(endpoint:Endpoint,row:StoredPacket){
  const decoded=decode(row.wire);if(!decoded||!eligible(decoded.body,here()))return false;
  const socket=createConnection(endpoint);sockets.add(socket);socket.on('close',()=>sockets.delete(socket));socket.setTimeout(5000,()=>socket.destroy());const frames=new Frames(socket);
  try{
-  const nonce=randomUUID();frames.write({nonce});const remote=verifyResponse(await frames.read(),nonce,'location');
-  if(remote.peer===self||row.sent.includes(remote.peer))return true;
+  const nonce=randomUUID();frames.write({nonce});
+  const challenge=verifyResponse(await frames.read(),nonce,'challenge');
+  if(challenge.peer===self||row.sent.includes(challenge.peer))return true;
+  frames.write(signed({type:'authenticate',nonce:challenge.data.proof,server:challenge.peer,time:Date.now()},key,publicKey));
+  const remote=verifyResponse(await frames.read(),nonce,'location');
+  if(remote.peer!==challenge.peer||decoded.body.expires<=Date.now()||!eligible(decoded.body,here()))return false;
   const p=remote.data.position;const fix=Array.isArray(p)&&p.length===4?{latitude:p[0],longitude:p[1],accuracy:p[2],timestamp:p[3]} as Fix:undefined;
   if(!eligible(decoded.body,fix)||typeof remote.data.challenge!=='string')return false;
   frames.write(signed({type:'send',nonce:remote.data.challenge,time:Date.now(),packet:{...row.wire,hop:row.wire.hop+1}},key,publicKey));
@@ -101,9 +109,9 @@ wss.on('connection',ws=>{
   }else if(v.type==='close'){
    if(typeof v.id!=='string'||!['accepted','cancelled','resolved'].includes(String(v.outcome)))throw Error('Invalid action');
    const r=db.get<Request>('request:'+v.id);if(!r||r.expires<=Date.now())throw Error('Request unavailable');
-   if(v.outcome==='accepted'&&!rows().some(row=>{const b=decode(row.wire)?.body;return b!==undefined&&b.id===v.offerId&&b.kind==='offer'&&b.requester===self&&b.root===r.id;}))throw Error('Matching offer required');
+   if(v.outcome==='accepted'&&!rows().some(row=>{const b=decode(row.wire)?.body;return b!==undefined&&b.id===v.offerId&&b.kind==='offer'&&b.requester===self&&b.root===r.id&&b.created===r.created&&b.expires===r.expires&&b.stage<=r.stage&&b.category===r.category&&JSON.stringify(b.position)===JSON.stringify(r.body?.position);}))throw Error('Matching offer required');
    if(v.outcome==='resolved'&&r.state!=='accepted')throw Error('Accept assistance first');
-   if(['cancelled','resolved'].includes(r.state))throw Error('Request already closed');
+   if(r.closure&&v.outcome!=='resolved')throw Error('Request already closed');
    r.closure=v.outcome as Body['kind'];r.state=String(v.outcome);db.put('request:'+r.id,'request',r);if(r.body)emit(r,r.closure);
   }
   broadcast();
@@ -116,9 +124,9 @@ async function tick(){if(ticking)return;ticking=true;try{
  for(const r of db.list<StoredPacket>('packet'))if(r.expires<=now){const b=JSON.parse(r.wire.body) as Body;db.remove('packet:'+b.id);}
  for(const r of db.list<{id:string;expires:number}>('closed'))if(r.expires<=now)db.remove(r.id);
  for(const r of db.list<Request>('request')){
-  if(r.expires<=now){if(now-r.expires>7*86400000)db.remove('request:'+r.id);else if(r.state!=='Expired'){r.state='Expired';db.put('request:'+r.id,'request',r);}continue;}
-  if(r.closure){if(r.body&&!closure(r.body))emit(r,r.closure);continue;}
-  if(!r.body){const fix=here();const region=fix&&resolveRegion(fix,boundaries);if(!fix||!region)continue;r.created=now;r.expires=now+routing.lifetimeMs;r.body={version:1,id:randomUUID(),root:r.id,origin:self,requester:self,kind:'request',text:r.text,category:r.category,created:r.created,expires:r.expires,position:[fix.latitude,fix.longitude,fix.accuracy,fix.timestamp],stage:0,dataset,region,strictRegion:routing.strictRegion,policy:policyDigest};if(emit(r,'request'))r.state='Searching';db.put('request:'+r.id,'request',r);}
+  if(r.expires<=now){if(now-r.expires>7*86400000)db.remove('request:'+r.id);else if(!r.closure&&r.state!=='Expired'){r.state='Expired';db.put('request:'+r.id,'request',r);}continue;}
+  if(r.closure){if(r.body&&r.body.kind!==r.closure)emit(r,r.closure);continue;}
+  if(!r.body){const fix=here();const region=fix&&resolveRegion(fix,boundaries);if(!fix||!region)continue;r.created=now;r.body={version:1,id:randomUUID(),root:r.id,origin:self,requester:self,kind:'request',text:r.text,category:r.category,created:r.created,expires:r.expires,position:[fix.latitude,fix.longitude,fix.accuracy,fix.timestamp],stage:0,dataset,region,strictRegion:routing.strictRegion,policy:policyDigest};if(emit(r,'request'))r.state='Searching';db.put('request:'+r.id,'request',r);}
   const stage=Math.min(3,Math.floor((now-r.created)/routing.expansionMs));if(stage>r.stage&&rows().length<450){r.stage=stage;if(emit(r,'request'))r.state='Expanding';db.put('request:'+r.id,'request',r);}
  }
  for(const [id,v]of links)if(now-v.at>120000)links.delete(id);

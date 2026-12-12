@@ -41,12 +41,18 @@ class MeshTransport(
                     client.use { s -> runCatching {
                         s.soTimeout=4000; val input=DataInputStream(s.getInputStream()); val output=DataOutputStream(s.getOutputStream())
                         val hello=Frames.read(input); val nonce=hello.getString("nonce"); require(UUID.fromString(nonce).toString()==nonce)
+                        val proof=UUID.randomUUID().toString()
+                        Frames.write(output,signed(JSONObject().put("type","challenge").put("nonce",nonce)
+                            .put("proof",proof).put("time",System.currentTimeMillis())))
+                        val (participant,auth)=verified(Frames.read(input),proof,"authenticate")
+                        require(auth.getString("server")==identity.id && participant!=identity.id)
+                        require(admission.allow("identity:$participant",System.currentTimeMillis()))
                         val challenge=UUID.randomUUID().toString()
                         val report=JSONObject().put("type","location").put("nonce",nonce).put("challenge",challenge).put("time",System.currentTimeMillis())
                         position()?.let { report.put("position",MeshPacket.coordinates(it)) }
                         Frames.write(output,signed(report))
                         val (remote,send)=verified(Frames.read(input),challenge,"send")
-                        require(admission.allow("identity:$remote",System.currentTimeMillis()))
+                        require(remote==participant)
                         discovered(InetSocketAddress(s.inetAddress,42420))
                         val packet=MeshPacket.parse(send.getJSONObject("packet"))
                         require(packet.valid(System.currentTimeMillis(),policy) && eligible(packet,position()))
@@ -65,10 +71,14 @@ class MeshTransport(
                 s.connect(address,2000); s.soTimeout=4000
                 val input=DataInputStream(s.getInputStream()); val output=DataOutputStream(s.getOutputStream())
                 val nonce=UUID.randomUUID().toString(); Frames.write(output,JSONObject().put("nonce",nonce))
+                val (serverId,challenge)=verified(Frames.read(input),nonce,"challenge")
+                if(serverId==identity.id || serverId in already)return null
+                Frames.write(output,signed(JSONObject().put("type","authenticate").put("nonce",challenge.getString("proof"))
+                    .put("server",serverId).put("time",System.currentTimeMillis())))
                 val (remote,report)=verified(Frames.read(input),nonce,"location")
-                if(remote==identity.id || remote in already) return null
+                require(remote==serverId)
                 val fix=report.optJSONArray("position")?.let { MeshPacket.position(it) }
-                if(!eligible(packet,fix)) return null
+                if(packet.expires<=System.currentTimeMillis() || !eligible(packet,position()) || !eligible(packet,fix)) return null
                 val sent=JSONObject().put("type","send").put("nonce",report.getString("challenge")).put("time",System.currentTimeMillis()).put("packet",packet.copy(hop=packet.hop+1).encode())
                 Frames.write(output,signed(sent))
                 val (ackPeer,ack)=verified(Frames.read(input),nonce,"ack")

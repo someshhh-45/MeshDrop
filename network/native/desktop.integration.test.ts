@@ -27,8 +27,14 @@ test('native desktop persistence, geographic rejection and signed closure over T
   await waitFor(()=>!!state?.messages.some(m=>m.kind==='request'));
   const request=state!.messages.find(m=>m.kind==='request')!;
   const keys=generateKeyPairSync('ec',{namedCurve:'prime256v1'});const pub=keys.publicKey.export({type:'spki',format:'der'}).toString('base64');const origin=fingerprint(pub);
-  async function exchange(body:Body){const socket=createConnection({host:'127.0.0.1',port:tcp});socket.setTimeout(3000,()=>socket.destroy());const frames=new Frames(socket);try{const nonce=randomUUID();frames.write({nonce});const report=verifyResponse(await frames.read(),nonce,'location');frames.write(signed({type:'send',nonce:report.data.challenge,time:Date.now(),packet:packet(body,keys.privateKey,pub)},keys.privateKey,pub));const response=verifyResponse(await frames.read(),nonce,'ack');return response.data.accepted;}finally{socket.destroy();}}
+  async function exchange(body:Body,wrongProof=false){const socket=createConnection({host:'127.0.0.1',port:tcp});socket.setTimeout(3000,()=>socket.destroy());const frames=new Frames(socket);try{const nonce=randomUUID();frames.write({nonce});
+    const challenge=verifyResponse(await frames.read(),nonce,'challenge');
+    assert.equal('position' in challenge.data,false);
+    frames.write(signed({type:'authenticate',nonce:wrongProof?randomUUID():challenge.data.proof,server:challenge.peer,time:Date.now()},keys.privateKey,pub));
+    if(wrongProof){await assert.rejects(frames.read());return false;}
+    const report=verifyResponse(await frames.read(),nonce,'location');frames.write(signed({type:'send',nonce:report.data.challenge,time:Date.now(),packet:packet(body,keys.privateKey,pub)},keys.privateKey,pub));const response=verifyResponse(await frames.read(),nonce,'ack');return response.data.accepted;}finally{socket.destroy();}}
   const offer={...request,id:randomUUID(),origin,kind:'offer' as const,text:'Test offer'};
+  assert.equal(await exchange(offer,true),false);
   assert.equal(await exchange(offer),true);
   assert.equal(await exchange({...offer,id:randomUUID(),position:[0,0,5,request.created]}),false);
   ws.send(JSON.stringify({type:'close',id:request.root,outcome:'cancelled'}));

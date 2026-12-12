@@ -57,12 +57,12 @@ class MainActivity : Activity() {
         val engine=service?.engine
         if(engine==null) {
             content.removeAllViews(); renderedPage=""
-            summary.text="Offline communication is stopped"
+            summary.text=service?.startupStatus ?: "Offline communication is stopped"
             line("Communicate with participating devices on your local Wi-Fi network. Internet access is not required. MeshDrop supplements emergency services.")
             line("Starting shares your GPS position with connected participants for routing. Assistance announcements are public to eligible peers. Keep sensitive personal details out of requests.")
             button("Start offline communication") { start() }; return
         }
-        summary.text="${engine.peerCount} discovered devices · ${engine.locationStatus}\n${engine.boundaries.status}"
+        summary.text="${engine.peerCount} discovered devices · ${if(engine.currentPosition()==null) "Waiting for reliable GPS" else engine.locationStatus}\n${engine.boundaries.status} · ${engine.status}"
         if(page=="Home" && renderedPage=="Home")return
         content.removeAllViews(); renderedPage=page
         when(page) {

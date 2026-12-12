@@ -11,6 +11,8 @@ class MeshService : Service() {
     @Volatile var engine:MeshEngine?=null; private set
     private val startup=java.util.concurrent.Executors.newSingleThreadExecutor()
     @Volatile private var stopping=false
+    var startupStatus="Offline communication is stopped"
+        private set
     private var initializing=false
     private var generation=0
     private var gnss:GnssLocation?=null
@@ -31,6 +33,7 @@ class MeshService : Service() {
         if(engine==null && (!initializing || stopping)) {
             stopping=false
             initializing=true
+            startupStatus="Starting encrypted storage and local networking…"
             val currentGeneration=++generation
             startup.execute {
                 try {
@@ -42,12 +45,23 @@ class MeshService : Service() {
                             listeners.forEach { it() }
                         }
                     }
-                } catch(_:Exception) { stopSelf() }
+                } catch(_:Exception) {
+                    android.os.Handler(mainLooper).post {
+                        if(currentGeneration==generation && !stopping) {
+                            initializing=false
+                            startupStatus="Unable to open local storage or networking. Check permissions and retry."
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                            listeners.forEach { it() }
+                            stopSelf()
+                        }
+                    }
+                }
             }
         }
         return START_NOT_STICKY
     }
     fun stopCommunication() {
+        startupStatus="Offline communication is stopped"
         generation++; stopping=true; gnss?.stop(); gnss=null; engine?.close(); engine=null
         stopForeground(STOP_FOREGROUND_REMOVE); listeners.forEach { it() }; stopSelf()
     }

@@ -32,7 +32,13 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
     private val ble=BleDiscovery(context,{ endpoint -> if(directPeers.size<64)directPeers[endpoint]=System.currentTimeMillis() },{ status=it; notify() })
     private val retries=mutableMapOf<String,Pair<Int,Long>>()
     init {
-        transport.start(); discovery.start(transport.port)
+        try {
+            transport.start()
+            discovery.start(transport.port)
+        } catch (failure:Exception) {
+            close()
+            throw failure
+        }
         runCatching { ble.start() }.onFailure { status="BLE permission unavailable; using Wi-Fi" }
         runCatching { direct.start() }.onFailure { status="Wi-Fi Direct permission unavailable; using LAN" }
         worker.scheduleWithFixedDelay({ runCatching { tick() }.onFailure { status="Operation failed; saved requests retained"; notify() } },1,5,TimeUnit.SECONDS)
@@ -84,9 +90,9 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
                 val p=currentPosition()?:continue; val region=boundaries.region(p)?:continue
                 r.put("position",MeshPacket.coordinates(p)).put("dataset",boundaries.dataset).put("region",region).put("state",RequestState.QUEUED.name)
                 // Origin fix time can follow creation while awaiting positioning.
-                r.put("created",now).put("expires",now+policy.lifetimeMs); database.saveRequest(r)
+                r.put("created",now); database.saveRequest(r)
             }
-            val offers=packets.any { it.root==r.getString("id") && it.requester==identity.id && it.kind=="offer" }
+            val offers=packets.any { matchesOffer(it,r) }
             val stage=configuration.forCategory(r.getString("category")).stage(now-r.getLong("created"),r.getInt("stage"),packets.size>450)
             if(emit(r,"request",r.getString("text"),stage)) {
                 r.put("stage",stage).put("state",when { offers -> RequestState.OFFERED; peerCount==0 -> RequestState.DISCONNECTED; stage>0 -> RequestState.EXPANDING; else -> RequestState.SEARCHING }.name)
@@ -95,7 +101,7 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
         }
         }
         directPeers.entries.removeAll { now-it.value>120000 }
-        direct.discover()
+        runCatching { direct.discover() }.onFailure { status="Wi-Fi Direct unavailable. LAN discovery continues." }
         val endpoints=(discovery.endpoints()+directPeers.keys).distinct().take(16)
         val live=database.packets(now).sortedBy { if(it.kind in setOf("accepted","cancelled","resolved"))0 else 1 }
         var attempts=0
@@ -159,21 +165,33 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
         database.conversation(JSONObject().put("id",id).put("peer",contact.origin).put("text",text.trim()).put("at",now).put("direction","sent").put("state","Queued; awaiting recipient confirmation"))
         notify()
     }
+    private fun matchesOffer(packet:MeshPacket,r:JSONObject):Boolean {
+        if(packet.kind!="offer" || packet.origin==identity.id || packet.requester!=identity.id ||
+            packet.root!=r.getString("id") || !r.has("position")) return false
+        return packet.position==MeshPacket.position(r.getJSONArray("position")) &&
+            packet.body.getLong("created")==r.getLong("created") && packet.expires==r.getLong("expires") &&
+            packet.body.getString("category")==r.getString("category") && packet.stage<=r.getInt("stage")
+    }
     @Synchronized fun closeRequest(id:String,outcome:String,offerId:String?=null) {
         require(outcome in setOf("accepted","cancelled","resolved"))
         val r=database.requests().firstOrNull { it.getString("id")==id }?:error("Request unavailable")
+        require(r.getLong("expires")>System.currentTimeMillis()) { "Request expired" }
         val state=RequestState.valueOf(r.getString("state"))
         val target=when(outcome) { "accepted" -> RequestState.ACCEPTED; "resolved" -> RequestState.RESOLVED; else -> RequestState.CANCELLED }
-        require(Lifecycle.transition(state,target)) { "Request cannot enter this state" }
+        require(Lifecycle.transition(state,target) || (target==RequestState.ACCEPTED && state !in Lifecycle.terminal && state!=RequestState.ACCEPTED)) { "Request cannot enter this state" }
         if(outcome=="accepted") {
-            require(database.packets(System.currentTimeMillis()).any { it.id==offerId && it.kind=="offer" && it.root==id && it.requester==identity.id }) { "Offer unavailable" }
+            require(database.packets(System.currentTimeMillis()).any { it.id==offerId && matchesOffer(it,r) }) { "Offer unavailable" }
             r.put("acceptedOffer",offerId)
         }
         r.put("state",target.name).put("closure",outcome); database.saveRequest(r)
         if(r.has("position"))emit(r,outcome,"Request $outcome",r.getInt("stage")); notify()
     }
     override fun close() {
-        worker.shutdownNow(); ble.close(); direct.close(); discovery.close(); transport.close()
+        worker.shutdownNow()
+        runCatching { ble.close() }
+        runCatching { direct.close() }
+        runCatching { discovery.close() }
+        transport.close()
         Thread { if(worker.awaitTermination(10,TimeUnit.SECONDS))database.close() }.start()
     }
 }

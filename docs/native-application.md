@@ -82,3 +82,9 @@ Operational enrollment, credential revocation distribution and actual trust root
 ## Verification boundary
 
 Unit tests, a desktop-signed Android codec fixture, HPKE negative tests and loopback integration tests are software evidence. No physical GNSS, Wi-Fi Direct, BLE, multi-hop, database or battery acceptance has been performed. The system remains supplementary communication and must not be presented as a guaranteed replacement for official emergency services.
+
+## Coordinated protocol upgrade
+
+Update Android and the native desktop peer together. Previous builds expect an immediate location response and cannot exchange messages with this version. The first signed reply contains a fresh challenge without coordinates. The connecting peer signs that challenge and the server identity. Only then does the server return a signed position and a separate single-use send challenge. The submitting identity must match the authenticated key.
+
+Anyone can generate a participation key. This exchange provides key possession and freshness only. Participating devices can learn the reported location, and the public transport is observable on the network. Use consenting test devices on an isolated network with non-sensitive requests. Do not rely on this build for emergency dispatch.
