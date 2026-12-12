@@ -80,3 +80,64 @@ test('native desktop persistence, geographic rejection and signed closure over T
   assert.equal(await exchange({...offer,id:randomUUID()}),false);
  }finally{ws?.close();await stop();rmSync(data,{recursive:true,force:true});}
 });
+
+test('outbound request reports missing peer GPS then retries and gets signed storage ACK',{timeout:35000},async()=>{
+ const data=mkdtempSync(join(tmpdir(),'meshdrop-outbound-'));
+ const keys=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+ const pub=keys.publicKey.export({type:'spki',format:'der'}).toString('base64');
+ let attempts=0,stored=false;
+ const peer=createServer(socket=>{
+  const frames=new Frames(socket);
+  socket.setTimeout(4000,()=>socket.destroy());
+  void (async()=>{
+   const {nonce}=await frames.read() as {nonce:string};
+   const proof=randomUUID(),challenge=randomUUID();
+   frames.write(signed({type:'challenge',nonce,proof,time:Date.now()},keys.privateKey,pub));
+   const auth=verifyResponse(await frames.read(),proof,'authenticate');
+   const ready=++attempts>1;
+   frames.write(signed({type:'location',nonce,challenge,time:Date.now(),position:ready?[12.9716,77.5946,5,Date.now()]:undefined},keys.privateKey,pub));
+   if(!ready)return;
+   const submission=verifyResponse(await frames.read(),challenge,'send');
+   const packet=decode(submission.data.packet);
+   if(!packet||submission.peer!==auth.peer||packet.body.text!=='Outbound test')return;
+   stored=true;
+   frames.write(signed({type:'ack',nonce,time:Date.now(),id:packet.body.id,accepted:true},keys.privateKey,pub));
+   socket.end();
+  })().catch(()=>socket.destroy());
+ });
+ await new Promise<void>(resolve=>peer.listen(0,'127.0.0.1',resolve));
+ const address=peer.address();assert.ok(address&&typeof address!=='string');
+ const tcp=await freePort(),bridge=await freePort();
+ // Substitute discovery only inside this subprocess. Real framed TCP and signatures.
+ const script=`import {Discovery} from './network/native/discovery.ts';
+ Discovery.prototype.endpoints=()=>[{host:'127.0.0.1',port:${address.port}}];
+ await import('./network/native/desktop.ts');`;
+ const child=spawn(process.execPath,['--import','tsx','--input-type=module','-e',script],{env:{...process.env,MESH_NATIVE_DATA:data,MESH_NATIVE_PORT:String(tcp),MESH_NATIVE_BRIDGE:String(bridge)}});
+ let ws:WebSocket|undefined;
+ try{
+  await new Promise<void>((resolve,reject)=>{
+   child.stdout.on('data',chunk=>{if(String(chunk).includes('service ready'))resolve();});
+   child.once('exit',()=>reject(Error('Service stopped')));
+  });
+  ws=new WebSocket('ws://127.0.0.1:'+bridge,{origin:'http://localhost:5173'});
+  let missing=false;
+  await new Promise<void>((resolve,reject)=>{
+   const timer=setTimeout(()=>reject(Error('Outbound handshake timeout')),24000);
+   ws!.on('open',()=>{
+    ws!.send(JSON.stringify({type:'location',fix:{latitude:12.9716,longitude:77.5946,accuracy:5,timestamp:Date.now()}}));
+    ws!.send(JSON.stringify({type:'request',category:'Other',text:'Outbound test'}));
+   });
+   ws!.on('message',raw=>{
+    const diagnostic=JSON.parse(raw.toString()).requests?.[0]?.diagnostic;
+    if(diagnostic?.includes('no fresh accurate location'))missing=true;
+    if(diagnostic==='Peer acknowledged storage'){clearTimeout(timer);resolve();}
+   });
+   ws!.once('error',reject);
+  });
+  assert.ok(missing&&stored);
+ }finally{
+  ws?.terminate();child.kill();peer.close();
+  if(child.exitCode===null&&child.signalCode===null)await new Promise<void>(r=>child.once('exit',()=>r()));
+  rmSync(data,{recursive:true,force:true});
+ }
+});

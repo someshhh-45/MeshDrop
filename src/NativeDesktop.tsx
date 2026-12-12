@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import './App.css';
 import './NativeDesktop.css';
-type Request={id:string;text:string;category:string;state:string;stage:number;radius:number;expires:number};
+type Request={diagnostic?:string;id:string;text:string;category:string;state:string;stage:number;radius:number;expires:number};
 type Message={id:string;verifiedRole?:string;root:string;origin:string;requester:string;kind:string;text:string;category:string;acknowledged:number};
 type State={self:string;role?:string;enrollmentKey:string;contacts:{id:string;peer:string}[];conversations:{id:string;peer:string;text:string;direction:string;state:string;at:number}[];location:boolean;discovered:number;peers:{id:string;lastContact:number}[];requests:Request[];messages:Message[];events:{at:number;kind:string;id?:string;peer?:string}[]};
 export default function NativeDesktop(){
@@ -32,6 +32,7 @@ export default function NativeDesktop(){
    </form><p>Requests are stored locally while disconnected. MeshDrop supplements official emergency services. Use Messages for private details after exchanging a request or offer.</p></section>}
   {tab==='Nearby'&&<section><h2>Nearby requests</h2>{nearby.length===0?<p>No eligible requests received.</p>:nearby.map(m=><article key={m.id}><h3>{m.category}</h3><p>{m.text}</p><button onClick={()=>send({type:'offer',id:m.id})}>Offer assistance · {state?.role??'unverified volunteer'}</button></article>)}</section>}
   {tab==='Requests'&&<section><h2>Your requests</h2>{state?.requests.length?state.requests.slice().reverse().map(r=><article key={r.id}><h3>{r.category} · {r.state}</h3><p>{r.text}</p>
+   {r.diagnostic&&!['accepted','resolved','cancelled','Expired'].includes(r.state)&&<p role="status">Last delivery attempt · {r.diagnostic}</p>}
    {!['accepted','resolved','cancelled','Expired'].includes(r.state)&&<p>{!state.location?'Waiting for location. Forwarding paused.':!state.discovered&&!state.peers.length?'No peer visible. Retrying automatically.':'Delivery depends on a connected path.'} Search limit {r.radius} m · expires {new Date(r.expires).toLocaleTimeString()}</p>}<p>{state.messages.filter(m=>m.root===r.id&&m.kind==='request').reduce((n,m)=>n+m.acknowledged,0)} stored-copy acknowledgements across search stages. This does not confirm assistance.</p>
    {!['accepted','resolved','cancelled','Expired'].includes(r.state)&&<><button onClick={()=>send({type:'close',id:r.id,outcome:'cancelled'})}>Cancel request</button>{state.messages.filter(m=>m.kind==='offer'&&m.requester===state.self&&m.root===r.id).map(m=><button key={m.id} onClick={()=>{if(window.confirm('Accept '+(m.verifiedRole??'unverified participant')+'? This stops the search but does not confirm rescue.'))send({type:'close',id:r.id,outcome:'accepted',offerId:m.id});}}>Accept {m.verifiedRole??'unverified volunteer'} {m.origin.slice(0,8)}…</button>)}</>}
    {r.state==='accepted'&&<button onClick={()=>send({type:'close',id:r.id,outcome:'resolved'})}>Mark assistance resolved</button>}

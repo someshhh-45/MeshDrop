@@ -1,3 +1,4 @@
+import {policyHash} from './policy';
 import {createServer,createConnection,type Socket} from 'node:net';
 import {generateKeyPairSync,createPrivateKey,createPublicKey,randomUUID,createHash} from 'node:crypto';
 import {readFileSync,writeFileSync} from 'node:fs';
@@ -34,7 +35,7 @@ const raw=gunzipSync(readFileSync(`android/app/src/main/assets/${stem}.geojson.g
 const meta=JSON.parse(readFileSync(`android/app/src/main/assets/${stem}.metadata.json`,'utf8')) as {sha256:string};
 const dataset=createHash('sha256').update(raw).digest('hex');if(dataset!==meta.sha256)throw Error('Boundary integrity failure');
 const boundaries=parseBoundaries(JSON.parse(raw.toString('utf8')));
-const policyDigest=createHash('sha256').update(policyBytes).digest('hex');
+const policyDigest=policyHash(policyBytes);
 if(routing.version!==1||!Number.isSafeInteger(routing.urgentExpansionMs)||routing.urgentExpansionMs<10000||routing.expansionMs<10000||routing.lifetimeMs<60000||routing.lifetimeMs>1800000||routing.maxHops<1||routing.maxHops>8||routing.replication<1||routing.replication>32)throw Error('Invalid routing policy');
 for(const category of ['Medical','Rescue','Supplies','Other']){const r=routing.categories[category];if(!Array.isArray(r)||r.length!==radii.length||r.some((v,i)=>!Number.isFinite(v)||v<=0||v>50000||i>0&&v<=r[i-1]))throw Error('Invalid category radii');}
 let current:Fix|undefined;
@@ -99,25 +100,49 @@ const server=createServer(socket=>{
 server.listen(tcpPort,'0.0.0.0');
 const discovery=new Discovery(self,tcpPort);
 async function send(endpoint:Endpoint,row:StoredPacket){
- const decoded=decode(row.wire);if(!decoded||!eligible(decoded.body,here()))return false;
- const socket=createConnection(endpoint);sockets.add(socket);socket.on('close',()=>sockets.delete(socket));socket.setTimeout(5000,()=>socket.destroy());const frames=new Frames(socket);
+ const decoded=decode(row.wire);
+ if(!decoded)return false;
+ const body=decoded.body;
+ function blocked(reason:string){
+  record(reason,body.root);
+  return false;
+ }
+ if(body.policy!==policyDigest||body.dataset!==dataset)return blocked('Saved request uses an older map or policy. Cancel and create a new request.');
+ if(!here())return blocked('Laptop location expired. Refresh location sharing.');
+ if(!eligible(body,here()))return blocked('Laptop outside request scope or request closed.');
+ let phase='Opening connection';
+ let timedOut=false;
+ const socket=createConnection(endpoint);sockets.add(socket);socket.on('close',()=>sockets.delete(socket));socket.setTimeout(5000,()=>{timedOut=true;socket.destroy();});const frames=new Frames(socket);
+ socket.once('connect',()=>{phase='Waiting for signed challenge';});
  try{
   const nonce=randomUUID();frames.write({nonce});
   const challenge=verifyResponse(await frames.read(),nonce,'challenge');
   if(challenge.peer===self||row.sent.includes(challenge.peer))return true;
+  phase='Waiting for peer location';
   frames.write(signed({type:'authenticate',nonce:challenge.data.proof,server:challenge.peer,time:Date.now()},key,publicKey));
   const remote=verifyResponse(await frames.read(),nonce,'location');
-  if(remote.peer!==challenge.peer||decoded.body.expires<=Date.now()||!eligible(decoded.body,here()))return false;
+  if(remote.peer!==challenge.peer)return blocked('Peer identity changed during authentication.');
+  if(decoded.body.expires<=Date.now()||!eligible(decoded.body,here()))return blocked('Request expired, closed or laptop location no longer eligible.');
   const p=remote.data.position;const fix=Array.isArray(p)&&p.length===4?{latitude:p[0],longitude:p[1],accuracy:p[2],timestamp:p[3]} as Fix:undefined;
-  if(!eligible(decoded.body,fix)||typeof remote.data.challenge!=='string')return false;
+  if(!fix||!validFix(fix))return blocked('Peer has no fresh accurate location. Check phone GPS and automatic time.');
+  if(!eligible(body,fix))return blocked('Peer outside search area after GPS uncertainty or region checks.');
+  if(typeof remote.data.challenge!=='string')return blocked('Missing peer challenge. Check app versions.');
+  phase='Waiting for storage acknowledgement';
   frames.write(signed({type:'send',nonce:remote.data.challenge,time:Date.now(),packet:{...row.wire,hop:row.wire.hop+1}},key,publicKey));
   const ack=verifyResponse(await frames.read(),nonce,'ack');
-  if(ack.peer!==remote.peer||ack.data.id!==decoded.body.id||ack.data.accepted!==true)return false;
-  row.sent.push(remote.peer);db.put('packet:'+decoded.body.id,'packet',row);links.set(remote.peer,{endpoint,at:Date.now()});record('Peer acknowledged storage',decoded.body.id,remote.peer);return true;
- }catch{return false;}finally{socket.destroy();}
+  if(ack.peer!==remote.peer||ack.data.id!==decoded.body.id||ack.data.accepted!==true)return blocked('Storage not confirmed by peer. Check its map, policy and queue.');
+  row.sent.push(remote.peer);db.put('packet:'+decoded.body.id,'packet',row);links.set(remote.peer,{endpoint,at:Date.now()});record('Peer acknowledged storage',decoded.body.root,remote.peer);return true;
+ }catch(error){
+  const code=(error as NodeJS.ErrnoException)?.code;
+  if(timedOut)return blocked(phase+' timed out. Check shared Wi-Fi and device isolation.');
+  if(code==='ECONNREFUSED')return blocked('Peer refused connection. Start offline communication on the phone.');
+  if(code==='EHOSTUNREACH'||code==='ENETUNREACH')return blocked('Peer unreachable on the local network.');
+  if(error instanceof Error&&error.message==='Stale response')return blocked(phase+' failed. Check automatic clocks and app versions.');
+  return blocked(phase+' failed. Check peer map status and version.');
+ }finally{socket.destroy();}
 }
 const wss=new WebSocketServer({host:'127.0.0.1',port:bridgePort,maxPayload:16384,verifyClient:({origin}:{origin:string})=>/^https?:\/\/(localhost|127\.0\.0\.1):(5173|4173)$/.test(origin)});
-function snapshot(){return {type:'native-state',self,enrollmentKey:createPublicKey(key).export({format:'pem',type:'spki'}),role:verifiedRole(authorities,ownCredential(),self),conversations:history().slice(-100),contacts:privateContacts().map(b=>({id:b.id,peer:b.origin})).filter((c,i,a)=>a.findIndex(other=>other.peer===c.peer)===i),location:!!here(),discovered:discovery.endpoints().length,peers:[...links].map(([id,v])=>({id,lastContact:v.at})),requests:db.list<Request>('request').map(r=>({...r,radius:routing.categories[r.category][r.stage]})),messages:rows().flatMap(row=>{const v=decode(row.wire);return v&&!['chat','receipt'].includes(v.body.kind)?[{...v.body,verifiedRole:role(v.body),acknowledged:row.sent.length}]:[];}),events};}
+function snapshot(){return {type:'native-state',self,enrollmentKey:createPublicKey(key).export({format:'pem',type:'spki'}),role:verifiedRole(authorities,ownCredential(),self),conversations:history().slice(-100),contacts:privateContacts().map(b=>({id:b.id,peer:b.origin})).filter((c,i,a)=>a.findIndex(other=>other.peer===c.peer)===i),location:!!here(),discovered:discovery.endpoints().length,peers:[...links].map(([id,v])=>({id,lastContact:v.at})),requests:db.list<Request>('request').map(r=>({...r,radius:routing.categories[r.category][r.stage],diagnostic:events.find(e=>e.id===r.id)?.kind})),messages:rows().flatMap(row=>{const v=decode(row.wire);return v&&!['chat','receipt'].includes(v.body.kind)?[{...v.body,verifiedRole:role(v.body),acknowledged:row.sent.length}]:[];}),events};}
 function broadcast(){const text=JSON.stringify(snapshot());for(const ws of wss.clients)if(ws.readyState===WebSocket.OPEN)ws.send(text);}
 function emit(r:Request,kind:Body['kind']){
  if(!r.body)return false;
