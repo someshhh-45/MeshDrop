@@ -1,0 +1,27 @@
+.desk {min-height:100vh;background:#edf2f5;color:#142e3c;font:16px/1.5 system-ui,sans-serif;text-align:left;padding:0 4vw 42px;overflow-wrap:anywhere;color-scheme:light}
+.desk header,.desk .headline,.desk header div {display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.desk header {background:#102d3d;color:white;padding:17px 4vw;margin:0 -4vw}
+.desk header b{font-size:22px}.desk header span{border-left:1px solid #6b8796;padding-left:14px}
+.desk a {color:#a6f1db}.desk .headline{margin:28px 0 18px}
+.desk h1,.desk h2,.desk h3{color:#102d3d;font-weight:700;line-height:1.24;margin:6px 0 12px;letter-spacing:-.025em}
+.desk h1 {font-size:clamp(26px,3vw,36px)}.desk h2{font-size:21px}.desk h3{font-size:17px;margin-top:24px}
+.desk p{color:#486070;margin:10px 0;font-size:15px}
+.desk p[role=status]{padding:12px;background:#fff2cf;color:#59401b}
+.desk section,.desk .gate,.desk button,.desk input {background:white;border:1px solid #d2dfe5;border-radius:14px;padding:20px;min-width:0}
+.desk .gate{max-width:460px;margin:10vh auto;padding:32px}.desk code{background:#edf2f5;color:#143647}
+.desk button,.desk input{font:inherit;padding:11px 14px;color:#193546;border-radius:9px}.desk input{width:100%;margin:6px 0 16px}
+.desk button:hover,.desk button[aria-pressed=true]{border-color:#027267;background:#e1f6f0}
+.desk .primary{background:#006b60;color:white;margin-right:10px}.desk .primary:hover{background:#044e49}
+.desk :disabled{opacity:.55;cursor:default}.desk small{color:#00695e;font-weight:700;font-size:12px;letter-spacing:.055em}
+.desk nav,.desk .columns {display:grid;gap:14px;grid-template-columns:repeat(5,1fr);margin-bottom:18px}
+.desk nav button{text-align:left}.desk nav strong{display:block;font-size:28px}.desk nav button:nth-child(2) strong{color:#af233d}
+.desk .columns{grid-template-columns:1fr 1.4fr 1fr;align-items:start}
+.desk .queue{max-height:65vh;overflow:auto}.desk .queue button{width:100%;text-align:left;margin-bottom:8px}
+.desk .queue strong{display:block;overflow:hidden;max-height:3em}.desk .queue span{font-size:14px}
+.desk article{padding:12px 0;border-bottom:1px solid #d5e0e5}
+.desk .plot{position:relative;aspect-ratio:1;max-width:430px;margin:16px auto;background-color:#e7f1f2;background-image:linear-gradient(#cedfe1 1px,transparent 1px),linear-gradient(90deg,#cedfe1 1px,transparent 1px);background-size:20% 20%;background-position:center;border-radius:12px;overflow:hidden}
+.desk .plot small,.desk .plot span{position:absolute;background:white;padding:3px 6px;font-size:12px}
+.desk .plot span{bottom:0;right:0}.desk .pin{position:absolute;transform:translate(-50%,-50%);width:32px;height:32px;border-radius:50%;padding:0;background:#174559;color:white;border:2px solid white}
+.desk .pin.chosen,.desk .pin:hover{background:#ac203a;z-index:1;box-shadow:0 0 0 6px #ac203a25}
+@media(max-width:960px){.desk .columns{grid-template-columns:1fr 1fr}.desk nav{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:650px){.desk .columns{grid-template-columns:1fr}.desk nav{grid-template-columns:repeat(2,1fr)}.desk .gate{padding:18px}}

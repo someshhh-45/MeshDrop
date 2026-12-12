@@ -1,3 +1,4 @@
+import RescueDesk from "./RescueDesk";
 import NativeDesktop from "./NativeDesktop";
 
 import { useEffect, useState } from "react";
@@ -30,7 +31,7 @@ function statusLabel(status: NetworkStatus) {
 }
 
 export default function App() {
-  if (window.location.pathname === "/admin") return <Admin />;
+  if (window.location.pathname === "/admin") return new URLSearchParams(window.location.search).has("bridge") ? <Admin /> : <RescueDesk />;
   if (window.location.pathname === "/lab" || new URLSearchParams(window.location.search).has("bridge")) return <PeerView />;
   return <NativeDesktop />;
 }

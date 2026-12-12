@@ -48,3 +48,7 @@ Outstanding acceptance items include physical radio/GNSS/database validation, re
 ## Flood workflow revision
 
 Desktop and Android now have a flood shortcut, separate India dialer access and urgent search timing. Both support private message composition, decryption receipts, periodic HPKE key replacement and offline credential verification. Android adds opt-in notifications. See [operational checks](flood-operations.md). These changes remain in progress pending hardware and deployment verification. The ADM0 label and ADM2 count discrepancies block those optional packs. ADM1 still requires geographic review. No ordinary key holder is an enrolled authority.
+
+## Participant and coordinator revision
+
+See the [26-section review](rescue-review.md). Android 0.5 moves storage operations off the activity thread. The local rescue desk groups public reports and links offers to requester-signed selections. The earlier phone/laptop exchange and offer were reported by the user. This revision still needs physical performance testing and independent end-to-end validation.

@@ -1,5 +1,7 @@
 # MeshDrop
 
+[Rescue desk setup and 26-section review](docs/rescue-review.md) · [Open local coordinator view](http://localhost:5173/admin)
+
 Offline disaster-communication application under development. **Not production-ready and not a replacement for emergency services.**
 
 This branch adds a native Android assistance workflow using GPS, bundled offline state boundaries, persistent requests, signed public messages, local Wi-Fi, Wi-Fi Direct integration and BLE endpoint negotiation. Android HPKE private messages, SQLCipher storage, responder credential verification and a native-compatible desktop assistance client are included. Deployment trust enrollment, hardware validation and the remaining acceptance gates are unfinished. Physical-device validation has not been performed.

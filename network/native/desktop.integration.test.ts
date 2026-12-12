@@ -24,6 +24,7 @@ test('native desktop persistence, geographic rejection and signed closure over T
   await new Promise<void>((resolve,reject)=>{const limit=setTimeout(()=>reject(Error(output)),10000);child.stdout.on('data',()=>{if(output.includes('service ready')){clearTimeout(limit);resolve();}});child.on('exit',code=>{clearTimeout(limit);reject(Error('Startup '+code+output));});});
  };
  let ws:WebSocket|undefined;
+ let desk:WebSocket|undefined;
  try{
   await ready();
   ws=new WebSocket(`ws://127.0.0.1:${bridge}`,{origin:'http://localhost:5173'});
@@ -58,6 +59,21 @@ test('native desktop persistence, geographic rejection and signed closure over T
   assert.equal(await exchange({...offer,id:randomUUID(),kind:'receipt',recipient:request.origin,text:sent.id}),true);
   await waitFor(()=>!!state?.conversations.some(c=>c.state==='Recipient confirmed decryption'));
   assert.ok(!state!.messages.some(m=>m.kind==='chat'||m.kind==='receipt'));
+  desk=new WebSocket(`ws://127.0.0.1:${bridge}/desk`,{origin:'http://localhost:5173'});
+  const readDesk=()=>new Promise<string>((resolve,reject)=>{
+   desk!.once('message',raw=>resolve(raw.toString()));
+   desk!.once('error',reject);
+  });
+  assert.deepEqual(JSON.parse(await readDesk()),{type:'locked'});
+  desk.send(JSON.stringify({type:'unlock',code:'00000000'}));
+  assert.equal(JSON.parse(await readDesk()).type,'error');
+  desk.send(JSON.stringify({type:'unlock',code:/desk code (\d+)/.exec(output)?.[1]}));
+  const visible=await readDesk();
+  assert.doesNotMatch(visible,/Private reply|Received privately|encryptionKey|conversations|enrollmentKey/);
+  assert.equal(JSON.parse(visible).cases[0].offers[0].peer,origin);
+  desk.send(JSON.stringify({type:'close',id:request.root,outcome:'cancelled'}));
+  assert.equal(JSON.parse(await readDesk()).type,'error');
+  desk.close();
   assert.equal(await exchange({...offer,id:randomUUID(),position:[0,0,5,request.created]}),false);
   ws.send(JSON.stringify({type:'close',id:request.root,outcome:'cancelled'}));
   await waitFor(()=>!!state?.messages.some(m=>m.kind==='cancelled'));
@@ -78,7 +94,7 @@ test('native desktop persistence, geographic rejection and signed closure over T
   ws.send(JSON.stringify({type:'location',fix:{latitude:12.9716,longitude:77.5946,accuracy:5,timestamp:Date.now()}}));
   await new Promise<void>(resolve=>ws!.once('message',()=>resolve()));
   assert.equal(await exchange({...offer,id:randomUUID()}),false);
- }finally{ws?.close();await stop();rmSync(data,{recursive:true,force:true});}
+ }finally{desk?.terminate();ws?.close();await stop();rmSync(data,{recursive:true,force:true});}
 });
 
 test('outbound request reports missing peer GPS then retries and gets signed storage ACK',{timeout:35000},async()=>{

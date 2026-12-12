@@ -1,3 +1,4 @@
+import {watchLocation} from './watchLocation';
 import {useEffect,useRef,useState} from 'react';
 import './App.css';
 import './NativeDesktop.css';
@@ -8,11 +9,15 @@ export default function NativeDesktop(){
  const [notice,setNotice]=useState('');const [state,setState]=useState<State>();const [error,setError]=useState('');const [description,setDescription]=useState('');const [category,setCategory]=useState('Medical');const [connected,setConnected]=useState(false);const [sharing,setSharing]=useState(false);const [tab,setTab]=useState('Home');const socket=useRef<WebSocket|null>(null);
  useEffect(()=>{let stopped=false;let timer:ReturnType<typeof setTimeout>;const connect=()=>{const ws=new WebSocket('ws://127.0.0.1:8787');socket.current=ws;ws.onopen=()=>{if(!stopped)setConnected(true);};ws.onmessage=e=>{try{const data=JSON.parse(String(e.data));if(data.type==='native-state')setState(data);if(data.type==='error')setError(data.message);if(data.type==='saved')setNotice(data.message);}catch{/* invalid bridge response */}};ws.onclose=()=>{if(stopped)return;setConnected(false);setState(undefined);if(!stopped)timer=setTimeout(connect,2000);};};connect();return()=>{stopped=true;clearTimeout(timer);socket.current?.close();};},[]);
  const send=(value:object)=>{setNotice('');if(socket.current?.readyState!==WebSocket.OPEN){setError('Local service is unavailable. Start npm run native:desktop.');return;}socket.current.send(JSON.stringify(value));setError('');};
- useEffect(()=>{if(!sharing||!connected)return;const watch=navigator.geolocation.watchPosition(p=>{if(socket.current?.readyState===WebSocket.OPEN)socket.current.send(JSON.stringify({type:'location',fix:{latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy,timestamp:p.timestamp}}));},e=>{setError(e.message);if(socket.current?.readyState===WebSocket.OPEN)socket.current.send(JSON.stringify({type:'location',fix:null}));},{enableHighAccuracy:true,maximumAge:0,timeout:20000});return()=>{navigator.geolocation.clearWatch(watch);if(socket.current?.readyState===WebSocket.OPEN)socket.current.send(JSON.stringify({type:'location',fix:null}));};},[sharing,connected]);
+ useEffect(()=>{
+  if(!sharing||!connected)return;
+  const ws=socket.current;
+  return watchLocation(value=>{if(ws?.readyState===WebSocket.OPEN)ws.send(JSON.stringify(value));},setError);
+ },[sharing,connected]);
  const closed=(root:string,requester:string)=>state?.messages.some(m=>m.root===root&&m.requester===requester&&['accepted','cancelled','resolved'].includes(m.kind));
  const nearby=state?.messages.filter(m=>m.kind==='request'&&m.requester!==state.self&&!closed(m.root,m.requester)).filter((m,i,a)=>a.findLastIndex(x=>x.root===m.root&&x.requester===m.requester)===i)??[];
  return <main className="native">
-  <header><div><h1>MeshDrop</h1><p>Offline assistance</p></div><p role="status">{state?`${state.peers.length} authenticated contacts · ${state.discovered} advertised devices · ${state.location?'Location ready':'Waiting for reliable location'}`:'Waiting for native desktop service — run npm run native:desktop'}</p></header>
+  <header><div><h1>MeshDrop</h1><a href="/admin" style={{color:"#91ebd1"}}>Open rescue desk ↗</a><p>Offline assistance</p></div><p role="status">{state?`${state.peers.length} authenticated contacts · ${state.discovered} advertised devices · ${state.location?'Location ready':'Waiting for reliable location'}`:'Waiting for native desktop service — run npm run native:desktop'}</p></header>
   <nav style={{display:'flex',gap:12,flexWrap:'wrap'}}>{['Home','Nearby','Requests','Messages','Monitor'].map(t=><button key={t} onClick={()=>{setNotice('');setTab(t);}} aria-pressed={tab===t}>{t}</button>)}</nav>
   {notice&&<p role="status">{notice}</p>}
   {error&&<p role="alert" style={{color:'#ffb5aa'}}>{error}</p>}

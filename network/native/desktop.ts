@@ -1,3 +1,5 @@
+import {randomInt} from 'node:crypto';
+import {rescueCases} from './desk';
 import {policyHash} from './policy';
 import {createServer,createConnection,type Socket} from 'node:net';
 import {generateKeyPairSync,createPrivateKey,createPublicKey,randomUUID,createHash} from 'node:crypto';
@@ -34,19 +36,22 @@ const stem=routing.boundaryLevel==='ADM1'?'boundaries':'boundaries-'+routing.bou
 const raw=gunzipSync(readFileSync(`android/app/src/main/assets/${stem}.geojson.gz`));
 const meta=JSON.parse(readFileSync(`android/app/src/main/assets/${stem}.metadata.json`,'utf8')) as {sha256:string};
 const dataset=createHash('sha256').update(raw).digest('hex');if(dataset!==meta.sha256)throw Error('Boundary integrity failure');
-const boundaries=parseBoundaries(JSON.parse(raw.toString('utf8')));
+const geography=JSON.parse(raw.toString('utf8'));
+const boundaries=parseBoundaries(geography);
+const regions=new Map<string,string>();
+for(const feature of geography.features)regions.set(feature.properties.shapeID,feature.properties.shapeName);
 const policyDigest=policyHash(policyBytes);
 if(routing.version!==1||!Number.isSafeInteger(routing.urgentExpansionMs)||routing.urgentExpansionMs<10000||routing.expansionMs<10000||routing.lifetimeMs<60000||routing.lifetimeMs>1800000||routing.maxHops<1||routing.maxHops>8||routing.replication<1||routing.replication>32)throw Error('Invalid routing policy');
 for(const category of ['Medical','Rescue','Supplies','Other']){const r=routing.categories[category];if(!Array.isArray(r)||r.length!==radii.length||r.some((v,i)=>!Number.isFinite(v)||v<=0||v>50000||i>0&&v<=r[i-1]))throw Error('Invalid category radii');}
-let current:Fix|undefined;
-const here=()=>cachedFix(current);
+const locations=new Map<WebSocket,Fix>();
+const here=()=>[...locations.values()].sort((a,b)=>b.timestamp-a.timestamp).map(f=>cachedFix(f)).find(Boolean);
 const limiter=createRateLimiter();
 const links=new Map<string,{endpoint:Endpoint;at:number}>();
 const events:{at:number;kind:string;id?:string;peer?:string}[]=[];
 const sockets=new Set<Socket>();
 const closure=(b:Body)=>!!(b.requester===self&&db.get<Request>('request:'+b.root)?.closure)||(db.get<{expires:number}>('closed:'+b.requester+':'+b.root)?.expires??0)>Date.now();
 const eligible=(b:Body,fix:Fix|undefined)=>(!['request','offer'].includes(b.kind)||!closure(b))&&!!fix&&validFix(fix)&&b.dataset===dataset&&b.policy===policyDigest&&resolveRegion(position(b),boundaries)===b.region&&(!(routing.strictRegion||b.strictRegion)||resolveRegion(fix,boundaries)===b.region)&&distanceKm(position(b),fix)*1000+fix.accuracy+b.position[2]<=routing.categories[b.category][b.stage];
-type Request={id:string;text:string;category:string;created:number;expires:number;stage:number;state:string;body?:Body;closure?:Body['kind']};
+type Request={acceptedOffer?:string;id:string;text:string;category:string;created:number;expires:number;stage:number;state:string;body?:Body;closure?:Body['kind']};
 function record(kind:string,id?:string,peer?:string){events.unshift({at:Date.now(),kind,id,peer});if(events.length>200)events.pop();}
 function rows(){return db.list<StoredPacket>('packet').filter(r=>r.expires>Date.now());}
 function accept(wire:Packet,nested=false){
@@ -143,17 +148,50 @@ async function send(endpoint:Endpoint,row:StoredPacket){
 }
 const wss=new WebSocketServer({host:'127.0.0.1',port:bridgePort,maxPayload:16384,verifyClient:({origin}:{origin:string})=>/^https?:\/\/(localhost|127\.0\.0\.1):(5173|4173)$/.test(origin)});
 function snapshot(){return {type:'native-state',self,enrollmentKey:createPublicKey(key).export({format:'pem',type:'spki'}),role:verifiedRole(authorities,ownCredential(),self),conversations:history().slice(-100),contacts:privateContacts().map(b=>({id:b.id,peer:b.origin})).filter((c,i,a)=>a.findIndex(other=>other.peer===c.peer)===i),location:!!here(),discovered:discovery.endpoints().length,peers:[...links].map(([id,v])=>({id,lastContact:v.at})),requests:db.list<Request>('request').map(r=>({...r,radius:routing.categories[r.category][r.stage],diagnostic:events.find(e=>e.id===r.id)?.kind})),messages:rows().flatMap(row=>{const v=decode(row.wire);return v&&!['chat','receipt'].includes(v.body.kind)?[{...v.body,verifiedRole:role(v.body),acknowledged:row.sent.length}]:[];}),events};}
-function broadcast(){const text=JSON.stringify(snapshot());for(const ws of wss.clients)if(ws.readyState===WebSocket.OPEN)ws.send(text);}
+const deskCode=String(randomInt(10000000,100000000));
+const deskSockets=new WeakSet<WebSocket>();
+const unlocked=new WeakSet<WebSocket>();
+function deskSnapshot(){
+ const fix=here();
+ const observations=rows().flatMap(row=>{
+  const decoded=decode(row.wire);
+  if(!decoded||decoded.body.dataset!==dataset||decoded.body.policy!==policyDigest)return [];
+  return [{body:decoded.body,role:role(decoded.body),copies:row.sent}];
+ });
+ return {type:'desk',self,role:verifiedRole(authorities,ownCredential(),self),ready:!!fix,at:Date.now(),
+  devices:discovery.endpoints().length,contacts:[...links].map(([peer,v])=>({peer,at:v.at})),
+  cases:rescueCases(observations,self,fix,regions)};
+}
+function broadcast(){
+ let participant:string|undefined,desk:string|undefined;
+ for(const ws of wss.clients){
+  if(ws.readyState!==WebSocket.OPEN||ws.bufferedAmount>500000)continue;
+  if(deskSockets.has(ws)){
+   if(unlocked.has(ws))ws.send(desk??=JSON.stringify(deskSnapshot()));
+  }else ws.send(participant??=JSON.stringify(snapshot()));
+ }
+}
 function emit(r:Request,kind:Body['kind']){
  if(!r.body)return false;
- const b={...r.body,id:randomUUID(),stage:r.stage,kind,text:kind==='request'?r.text:'Request '+kind};
+ const b={...r.body,acceptedOffer:r.acceptedOffer,id:randomUUID(),stage:r.stage,kind,text:kind==='request'?r.text:'Request '+kind};
  if(!accept(packet(b,key,publicKey)))return false;
  r.body=b;db.put('request:'+r.id,'request',r);return true;
 }
-wss.on('connection',ws=>{
- ws.send(JSON.stringify(snapshot()));ws.on('message',async raw=>{try{
+wss.on('connection',(ws,req)=>{
+ ws.once('close',()=>{if(locations.delete(ws))broadcast();});
+ const coordinator=req.url==='/desk';
+ if(coordinator){deskSockets.add(ws);ws.send(JSON.stringify({type:'locked'}));}
+ else ws.send(JSON.stringify(snapshot()));
+ ws.on('message',async raw=>{try{
   const v=JSON.parse(raw.toString()) as Record<string,unknown>;
-  if(v.type==='location'){if(v.fix===null)current=undefined;else if(validFix(v.fix))current=v.fix;else throw Error('Location is stale or inaccurate');}
+  if(coordinator){
+   if(!unlocked.has(ws)){
+    if(v.type!=='unlock'||!limiter.allow('desk-unlock',6,6)||v.code!==deskCode)throw Error('Check the terminal code. After repeated failures wait one minute.');
+    unlocked.add(ws);ws.send(JSON.stringify(deskSnapshot()));return;
+   }
+   if(v.type!=='location'&&v.type!=='offer')throw Error('Only the requester can change a rescue outcome.');
+  }
+  if(v.type==='location'){if(v.fix===null)locations.delete(ws);else if(validFix(v.fix))locations.set(ws,v.fix);else throw Error('Location is stale or inaccurate');}
   else if(v.type==='request'){
    if(typeof v.text!=='string'||!v.text.trim()||v.text.length>1000||typeof v.category!=='string'||!['Medical','Rescue','Supplies','Other'].includes(v.category))throw Error('Enter a category and brief description');
    const description=v.text.trim();
@@ -178,6 +216,10 @@ wss.on('connection',ws=>{
    });
   }else if(v.type==='offer'){
    const request=rows().map(r=>decode(r.wire)?.body).find(b=>b!==undefined&&b.id===v.id&&b.kind==='request'&&b.origin!==self);
+   if(request&&rows().some(row=>{
+    const b=decode(row.wire)?.body;
+    return b?.kind==='offer'&&b.origin===self&&b.root===request.root&&b.requester===request.requester;
+   }))throw Error('This device has already offered help.');
    if(!request||closure(request)||!limiter.allow('local-offer',6,6))throw Error('Request unavailable');
    if(!accept(packet({...request,id:randomUUID(),origin:self,kind:'offer',credential:verifiedRole(authorities,ownCredential(),self)?ownCredential():undefined,text:'Volunteer offers assistance',encryptionKey:inbox.publicKey},key,publicKey)))throw Error('Offer not stored');
   }else if(v.type==='close'){
@@ -186,6 +228,7 @@ wss.on('connection',ws=>{
    if(v.outcome==='accepted'&&!rows().some(row=>{const b=decode(row.wire)?.body;return b!==undefined&&b.id===v.offerId&&b.kind==='offer'&&b.requester===self&&b.root===r.id&&b.created===r.created&&b.expires===r.expires&&b.stage<=r.stage&&b.category===r.category&&JSON.stringify(b.position)===JSON.stringify(r.body?.position);}))throw Error('Matching offer required');
    if(v.outcome==='resolved'&&r.state!=='accepted')throw Error('Accept assistance first');
    if(r.closure&&v.outcome!=='resolved')throw Error('Request already closed');
+   if(v.outcome==='accepted')r.acceptedOffer=String(v.offerId);
    r.closure=v.outcome as Body['kind'];r.state=String(v.outcome);db.put('request:'+r.id,'request',r);if(r.body)emit(r,r.closure);
   }
   if(v.type==='private'||v.type==='request'||v.type==='offer'){
@@ -227,4 +270,4 @@ async function tick(){if(ticking)return;ticking=true;try{
  }catch{record('Persistence or network operation failed');}finally{ticking=false;}}
 function shutdown(){clearInterval(timer);discovery.close();for(const socket of sockets)socket.destroy();server.close();wss.close();db.close();}
 process.on('SIGINT',()=>{shutdown();process.exit(0);});process.on('SIGTERM',()=>{shutdown();process.exit(0);});
-wss.on('listening',()=>console.log('Native-compatible desktop service ready. Public SOS protocol; no fabricated location.'));
+wss.on('listening',()=>console.log('Native-compatible desktop service ready. Rescue desk code '+deskCode));

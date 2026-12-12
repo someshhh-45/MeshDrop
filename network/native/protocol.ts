@@ -2,7 +2,7 @@ import {createHash,createPublicKey,sign,verify,type KeyObject} from 'node:crypto
 import type {Socket} from 'node:net';
 import {validFix,type Fix} from '../geography';
 export const radii=[500,1000,2000,4000];
-export type Body={version:1;id:string;root:string;origin:string;requester:string;kind:'request'|'offer'|'accepted'|'cancelled'|'resolved'|'chat'|'receipt';text:string;category:string;created:number;expires:number;position:[number,number,number,number];stage:number;dataset:string;region:string;strictRegion:boolean;policy?:string;recipient?:string;credential?:unknown;encryptionKey?:string};
+export type Body={version:1;id:string;root:string;origin:string;requester:string;kind:'request'|'offer'|'accepted'|'cancelled'|'resolved'|'chat'|'receipt';text:string;category:string;created:number;expires:number;position:[number,number,number,number];stage:number;dataset:string;region:string;strictRegion:boolean;policy?:string;recipient?:string;credential?:unknown;acceptedOffer?:string;encryptionKey?:string};
 export type Packet={body:string;key:string;signature:string;hop:number};
 export const fingerprint=(key:string)=>createHash('sha256').update(Buffer.from(key,'base64')).digest('hex');
 export function verifySignature(key:string,signature:string,data:string){
@@ -28,6 +28,7 @@ export function decode(value:unknown,now=Date.now()):{wire:Packet;body:Body}|und
   const b:Body=JSON.parse(p.body);
   if(!b||typeof b.strictRegion!=='boolean'||!Number.isSafeInteger(b.created)||!Number.isSafeInteger(b.expires))return;
   if([b.id,b.root,b.origin,b.requester,b.dataset].some(v=>typeof v!=='string'))return;
+  if(b.acceptedOffer!==undefined&&(typeof b.acceptedOffer!=="string"||!uuid.test(b.acceptedOffer)))return;
   if(b.policy!==undefined&&(typeof b.policy!=='string'||!hash.test(b.policy)))return;
   if(b.version!==1||!uuid.test(b.id)||!uuid.test(b.root)||!hash.test(b.origin)||!hash.test(b.requester)||fingerprint(p.key)!==b.origin)return;
   if(!['request','offer','accepted','cancelled','resolved','chat','receipt'].includes(b.kind)||!['offer','chat','receipt'].includes(b.kind)&&b.origin!==b.requester)return;
