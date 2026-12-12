@@ -22,8 +22,8 @@ data class SearchPolicy(
         require(radii.zipWithNext().all { (a,b) -> a < b })
         require(expansionMs >= 10_000 && lifetimeMs in 60_000..1_800_000 && maxHops in 1..8 && replication in 1..32)
     }
-    fun stage(age: Long, current: Int, congested: Boolean): Int =
-        if (congested) current else maxOf(current, minOf(radii.lastIndex, (age.coerceAtLeast(0) / expansionMs).toInt()))
+    fun stage(age: Long, current: Int, congested: Boolean, trustedOffer:Boolean=false): Int =
+        if (congested) current else maxOf(current, minOf(radii.lastIndex, (age.coerceAtLeast(0) / expansionMs).toInt() - (if(trustedOffer) 1 else 0)))
 }
 
 object GeoPolicy {

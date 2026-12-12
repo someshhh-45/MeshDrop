@@ -1,8 +1,8 @@
 import {useEffect,useRef,useState} from 'react';
 import './App.css';
 type Request={id:string;text:string;category:string;state:string;stage:number;radius:number;expires:number};
-type Message={id:string;root:string;origin:string;requester:string;kind:string;text:string;category:string;acknowledged:number};
-type State={self:string;contacts:{id:string;peer:string}[];conversations:{id:string;peer:string;text:string;direction:string;state:string;at:number}[];location:boolean;discovered:number;peers:{id:string;lastContact:number}[];requests:Request[];messages:Message[];events:{at:number;kind:string;id?:string;peer?:string}[]};
+type Message={id:string;verifiedRole?:string;root:string;origin:string;requester:string;kind:string;text:string;category:string;acknowledged:number};
+type State={self:string;role?:string;enrollmentKey:string;contacts:{id:string;peer:string}[];conversations:{id:string;peer:string;text:string;direction:string;state:string;at:number}[];location:boolean;discovered:number;peers:{id:string;lastContact:number}[];requests:Request[];messages:Message[];events:{at:number;kind:string;id?:string;peer?:string}[]};
 export default function NativeDesktop(){
  const [state,setState]=useState<State>();const [error,setError]=useState('');const [description,setDescription]=useState('');const [category,setCategory]=useState('Medical');const [sharing,setSharing]=useState(false);const [tab,setTab]=useState('Home');const socket=useRef<WebSocket|null>(null);
  useEffect(()=>{let stopped=false;let timer:ReturnType<typeof setTimeout>;const connect=()=>{const ws=new WebSocket('ws://127.0.0.1:8787');socket.current=ws;ws.onmessage=e=>{try{const data=JSON.parse(String(e.data));if(data.type==='native-state')setState(data);if(data.type==='error')setError(data.message);}catch{/* invalid bridge response */}};ws.onclose=()=>{setState(undefined);if(!stopped)timer=setTimeout(connect,2000);};};connect();return()=>{stopped=true;clearTimeout(timer);socket.current?.close();};},[]);
@@ -27,10 +27,10 @@ export default function NativeDesktop(){
     <label>Description <textarea required maxLength={1000} value={description} onChange={e=>setDescription(e.target.value)} placeholder="What help do you need?" style={{display:'block',width:'100%',minHeight:120}}/></label>
     <button disabled={!state||!description.trim()}>Request assistance</button>
    </form><p>Requests are stored locally while disconnected. MeshDrop supplements official emergency services. Use Messages for private details after exchanging a request or offer.</p></section>}
-  {tab==='Nearby'&&<section><h2>Nearby requests</h2>{nearby.length===0?<p>No eligible requests received.</p>:nearby.map(m=><article key={m.id}><h3>{m.category}</h3><p>{m.text}</p><button onClick={()=>send({type:'offer',id:m.id})}>Offer assistance as an unverified volunteer</button></article>)}</section>}
+  {tab==='Nearby'&&<section><h2>Nearby requests</h2>{nearby.length===0?<p>No eligible requests received.</p>:nearby.map(m=><article key={m.id}><h3>{m.category}</h3><p>{m.text}</p><button onClick={()=>send({type:'offer',id:m.id})}>Offer assistance · {state?.role??'unverified volunteer'}</button></article>)}</section>}
   {tab==='Requests'&&<section><h2>Your requests</h2>{state?.requests.length?state.requests.slice().reverse().map(r=><article key={r.id}><h3>{r.category} · {r.state}</h3><p>{r.text}</p>
    {!['accepted','resolved','cancelled','Expired'].includes(r.state)&&<p>{!state.location?'Waiting for location. Forwarding paused.':!state.discovered&&!state.peers.length?'No peer visible. Retrying automatically.':'Delivery depends on a connected path.'} Search limit {r.radius} m · expires {new Date(r.expires).toLocaleTimeString()}</p>}<p>{state.messages.filter(m=>m.root===r.id&&m.kind==='request').reduce((n,m)=>n+m.acknowledged,0)} stored-copy acknowledgements across search stages. This does not confirm assistance.</p>
-   {!['accepted','resolved','cancelled','Expired'].includes(r.state)&&<><button onClick={()=>send({type:'close',id:r.id,outcome:'cancelled'})}>Cancel request</button>{state.messages.filter(m=>m.kind==='offer'&&m.requester===state.self&&m.root===r.id).map(m=><button key={m.id} onClick={()=>{if(window.confirm('Accept this unverified participant? This stops the search but does not confirm rescue.'))send({type:'close',id:r.id,outcome:'accepted',offerId:m.id});}}>Accept unverified offer {m.origin.slice(0,8)}…</button>)}</>}
+   {!['accepted','resolved','cancelled','Expired'].includes(r.state)&&<><button onClick={()=>send({type:'close',id:r.id,outcome:'cancelled'})}>Cancel request</button>{state.messages.filter(m=>m.kind==='offer'&&m.requester===state.self&&m.root===r.id).map(m=><button key={m.id} onClick={()=>{if(window.confirm('Accept '+(m.verifiedRole??'unverified participant')+'? This stops the search but does not confirm rescue.'))send({type:'close',id:r.id,outcome:'accepted',offerId:m.id});}}>Accept {m.verifiedRole??'unverified volunteer'} {m.origin.slice(0,8)}…</button>)}</>}
    {r.state==='accepted'&&<button onClick={()=>send({type:'close',id:r.id,outcome:'resolved'})}>Mark assistance resolved</button>}
   </article>):<p>No saved requests.</p>}</section>}
   {tab==='Messages'&&<section><h2>Private messages</h2>
@@ -44,6 +44,11 @@ export default function NativeDesktop(){
     <input required maxLength={1000} name="message" aria-label={'Message '+c.peer} placeholder="Private message"/><button>Send privately</button></form>)}
    {state?.conversations.slice().reverse().map(m=><article key={m.id}><h3>{m.direction} · {m.peer.slice(0,12)}</h3><p style={{overflowWrap:'anywhere'}}>{m.text}</p><small>{new Date(m.at).toLocaleString()} · {m.state}</small></article>)}
   </section>}
-  {tab==='Monitor'&&<section><h2>Device monitoring</h2><p>Observed contacts only. Missing contacts do not prove a network partition; advertised devices are not necessarily reachable.</p><h3>Authenticated contacts</h3>{state?.peers.map(p=><p key={p.id}>{p.id.slice(0,20)}… · last exchange {new Date(p.lastContact).toLocaleTimeString()}</p>)}<h3>Local events</h3>{state?.events.map((e,i)=><p key={i}>{new Date(e.at).toLocaleTimeString()} · {e.kind}{e.peer?` · ${e.peer.slice(0,12)}…`:''}</p>)}</section>}
+  {tab==='Monitor'&&<section><h2>Device monitoring</h2>
+   <details><summary>Responder enrollment · {state?.role??'unverified'}</summary>
+   <p>Share this public key only with your deployment issuer.</p><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{state?.enrollmentKey}</pre>
+   <form onSubmit={e=>{e.preventDefault();const input=e.currentTarget.elements.namedItem('credential') as HTMLTextAreaElement;send({type:'enroll',credential:input.value});}}>
+    <textarea required maxLength={8192} name="credential" aria-label="Signed credential JSON"/><button>Verify and save credential</button>
+   </form></details><p>Observed contacts only. Missing contacts do not prove a network partition; advertised devices are not necessarily reachable.</p><h3>Authenticated contacts</h3>{state?.peers.map(p=><p key={p.id}>{p.id.slice(0,20)}… · last exchange {new Date(p.lastContact).toLocaleTimeString()}</p>)}<h3>Local events</h3>{state?.events.map((e,i)=><p key={i}>{new Date(e.at).toLocaleTimeString()} · {e.kind}{e.peer?` · ${e.peer.slice(0,12)}…`:''}</p>)}</section>}
  </main>;
 }

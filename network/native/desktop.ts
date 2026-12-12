@@ -8,6 +8,7 @@ import {cachedFix} from '../locationConfidence';
 import {createRateLimiter} from '../rateLimiter';
 import {Frames,decode,packet,position,radii,signed,verifyResponse,fingerprint,type Body,type Packet} from './protocol';
 import {NativeStore,type StoredPacket} from './store';
+import {verifiedRole,type Authority} from './credentials';
 import {mailbox,encrypt} from './private';
 import {Discovery,type Endpoint} from './discovery';
 const directory=process.env.MESH_NATIVE_DATA??'.meshdrop/native';
@@ -22,6 +23,9 @@ const privatePath=directory+'/identity.pem';
 let pem:Buffer;
 try{pem=readFileSync(privatePath);}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;const pair=generateKeyPairSync('ec',{namedCurve:'prime256v1'});pem=Buffer.from(pair.privateKey.export({format:'pem',type:'pkcs8'}));writeFileSync(privatePath,pem,{flag:'wx',mode:0o600});}
 const key=createPrivateKey(pem),publicKey=createPublicKey(key).export({format:'der',type:'spki'}).toString('base64'),self=fingerprint(publicKey);
+const authorities:Authority[]=JSON.parse(readFileSync('android/app/src/main/assets/trusted-authorities.json','utf8'));
+const ownCredential=()=>db.get<unknown>('responder');
+const role=(b:Body)=>b.kind==='offer'?verifiedRole(authorities,b.credential,b.origin):undefined;
 const policyBytes=readFileSync('android/app/src/main/assets/routing-policy.json');
 const routing=JSON.parse(policyBytes.toString()) as {version:number;categories:Record<string,number[]>;expansionMs:number;urgentExpansionMs:number;lifetimeMs:number;maxHops:number;replication:number;strictRegion:boolean;boundaryLevel:string};
 if(!['ADM0','ADM1','ADM2'].includes(routing.boundaryLevel))throw Error('Unsupported boundary level');
@@ -113,7 +117,7 @@ async function send(endpoint:Endpoint,row:StoredPacket){
  }catch{return false;}finally{socket.destroy();}
 }
 const wss=new WebSocketServer({host:'127.0.0.1',port:bridgePort,maxPayload:16384,verifyClient:({origin}:{origin:string})=>/^https?:\/\/(localhost|127\.0\.0\.1):(5173|4173)$/.test(origin)});
-function snapshot(){return {type:'native-state',self,conversations:history().slice(-100),contacts:privateContacts().map(b=>({id:b.id,peer:b.origin})).filter((c,i,a)=>a.findIndex(other=>other.peer===c.peer)===i),location:!!here(),discovered:discovery.endpoints().length,peers:[...links].map(([id,v])=>({id,lastContact:v.at})),requests:db.list<Request>('request').map(r=>({...r,radius:routing.categories[r.category][r.stage]})),messages:rows().flatMap(row=>{const v=decode(row.wire);return v&&!['chat','receipt'].includes(v.body.kind)?[{...v.body,acknowledged:row.sent.length}]:[];}),events};}
+function snapshot(){return {type:'native-state',self,enrollmentKey:createPublicKey(key).export({format:'pem',type:'spki'}),role:verifiedRole(authorities,ownCredential(),self),conversations:history().slice(-100),contacts:privateContacts().map(b=>({id:b.id,peer:b.origin})).filter((c,i,a)=>a.findIndex(other=>other.peer===c.peer)===i),location:!!here(),discovered:discovery.endpoints().length,peers:[...links].map(([id,v])=>({id,lastContact:v.at})),requests:db.list<Request>('request').map(r=>({...r,radius:routing.categories[r.category][r.stage]})),messages:rows().flatMap(row=>{const v=decode(row.wire);return v&&!['chat','receipt'].includes(v.body.kind)?[{...v.body,verifiedRole:role(v.body),acknowledged:row.sent.length}]:[];}),events};}
 function broadcast(){const text=JSON.stringify(snapshot());for(const ws of wss.clients)if(ws.readyState===WebSocket.OPEN)ws.send(text);}
 function emit(r:Request,kind:Body['kind']){
  if(!r.body)return false;
@@ -131,6 +135,11 @@ wss.on('connection',ws=>{
    if(db.list<Request>('request').some(r=>r.text===description&&r.category===v.category&&!r.closure&&r.expires>Date.now()))throw Error('Already queued. Check your requests.');
    if(db.list<Request>('request').length>=100||!limiter.allow('local-request',3,3)||db.list<Request>('request').filter(r=>!r.closure&&r.expires>Date.now()).length>=10)throw Error('Request limit reached');
    const r:Request={id:randomUUID(),text:v.text.trim(),category:v.category,created:Date.now(),expires:Date.now()+routing.lifetimeMs,stage:0,state:'Awaiting location'};db.put('request:'+r.id,'request',r);
+  }else if(v.type==='enroll'){
+   if(typeof v.credential!=='string'||v.credential.length>8192)throw Error('Invalid credential');
+   const credential=JSON.parse(v.credential);
+   if(!verifiedRole(authorities,credential,self))throw Error('Credential rejected. Check device, authority, expiry and revocation data.');
+   db.put('responder','credential',credential);
   }else if(v.type==='private'){
    const contact=privateContacts().find(b=>b.id===v.id);
    if(!contact?.encryptionKey||typeof v.text!=='string'||!limiter.allow('local-private',20,20))throw Error('Contact unavailable or message limit reached');
@@ -145,7 +154,7 @@ wss.on('connection',ws=>{
   }else if(v.type==='offer'){
    const request=rows().map(r=>decode(r.wire)?.body).find(b=>b!==undefined&&b.id===v.id&&b.kind==='request'&&b.origin!==self);
    if(!request||closure(request)||!limiter.allow('local-offer',6,6))throw Error('Request unavailable');
-   if(!accept(packet({...request,id:randomUUID(),origin:self,kind:'offer',text:'Unverified volunteer offers assistance',encryptionKey:inbox.publicKey},key,publicKey)))throw Error('Offer not stored');
+   if(!accept(packet({...request,id:randomUUID(),origin:self,kind:'offer',credential:verifiedRole(authorities,ownCredential(),self)?ownCredential():undefined,text:'Volunteer offers assistance',encryptionKey:inbox.publicKey},key,publicKey)))throw Error('Offer not stored');
   }else if(v.type==='close'){
    if(typeof v.id!=='string'||!['accepted','cancelled','resolved'].includes(String(v.outcome)))throw Error('Invalid action');
    const r=db.get<Request>('request:'+v.id);if(!r||r.expires<=Date.now())throw Error('Request unavailable');
@@ -175,7 +184,9 @@ async function tick(){if(ticking)return;ticking=true;try{
   if(r.expires<=now){if(now-r.expires>7*86400000)db.remove('request:'+r.id);else if(!r.closure&&r.state!=='Expired'){r.state='Expired';db.put('request:'+r.id,'request',r);}continue;}
   if(r.closure){if(r.body&&r.body.kind!==r.closure)emit(r,r.closure);continue;}
   if(!r.body){const fix=here();const region=fix&&resolveRegion(fix,boundaries);if(!fix||!region)continue;r.created=now;r.body={version:1,id:randomUUID(),root:r.id,origin:self,requester:self,kind:'request',text:r.text,category:r.category,created:r.created,expires:r.expires,position:[fix.latitude,fix.longitude,fix.accuracy,fix.timestamp],stage:0,dataset,region,strictRegion:routing.strictRegion,encryptionKey:inbox.publicKey,policy:policyDigest};if(!emit(r,'request'))continue;r.state='Searching';db.put('request:'+r.id,'request',r);}
-  const interval=['Medical','Rescue'].includes(r.category)?routing.urgentExpansionMs:routing.expansionMs;const stage=Math.min(3,Math.floor((now-r.created)/interval));if(stage>r.stage&&rows().length<450){r.stage=stage;if(!emit(r,'request'))continue;r.state='Expanding';db.put('request:'+r.id,'request',r);}
+  const interval=['Medical','Rescue'].includes(r.category)?routing.urgentExpansionMs:routing.expansionMs;const offers=rows().map(row=>decode(row.wire)?.body).filter((b):b is Body=>!!b&&b.kind==='offer'&&b.requester===self&&b.root===r.id&&b.created===r.created&&b.expires===r.expires&&b.stage<=r.stage&&b.category===r.category&&JSON.stringify(b.position)===JSON.stringify(r.body?.position));
+  const delay=offers.some(b=>role(b))?1:0;
+  const stage=Math.min(3,Math.floor((now-r.created)/interval)-delay);if(stage>r.stage&&rows().length<450){r.stage=stage;if(!emit(r,'request'))continue;r.state='Expanding';db.put('request:'+r.id,'request',r);}
  }
  for(const [id,v]of links)if(now-v.at>120000)links.delete(id);
  const targets=[...discovery.endpoints(),...[...links.values()].map(l=>l.endpoint)];const unique=[...new Map(targets.map(e=>[e.host+':'+e.port,e])).values()].slice(0,16);

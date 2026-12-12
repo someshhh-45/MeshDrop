@@ -2,7 +2,7 @@ import {createHash,createPublicKey,sign,verify,type KeyObject} from 'node:crypto
 import type {Socket} from 'node:net';
 import {validFix,type Fix} from '../geography';
 export const radii=[500,1000,2000,4000];
-export type Body={version:1;id:string;root:string;origin:string;requester:string;kind:'request'|'offer'|'accepted'|'cancelled'|'resolved'|'chat'|'receipt';text:string;category:string;created:number;expires:number;position:[number,number,number,number];stage:number;dataset:string;region:string;strictRegion:boolean;policy?:string;recipient?:string;encryptionKey?:string};
+export type Body={version:1;id:string;root:string;origin:string;requester:string;kind:'request'|'offer'|'accepted'|'cancelled'|'resolved'|'chat'|'receipt';text:string;category:string;created:number;expires:number;position:[number,number,number,number];stage:number;dataset:string;region:string;strictRegion:boolean;policy?:string;recipient?:string;credential?:unknown;encryptionKey?:string};
 export type Packet={body:string;key:string;signature:string;hop:number};
 export const fingerprint=(key:string)=>createHash('sha256').update(Buffer.from(key,'base64')).digest('hex');
 export function verifySignature(key:string,signature:string,data:string){

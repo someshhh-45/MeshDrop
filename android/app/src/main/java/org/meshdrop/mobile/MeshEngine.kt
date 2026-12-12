@@ -111,8 +111,10 @@ class MeshEngine(private val context: Context, private val alert:(String)->Unit,
                 // Origin fix time can follow creation while awaiting positioning.
                 r.put("created",now); database.saveRequest(r)
             }
-            val offers=packets.any { matchesOffer(it,r) }
-            val stage=configuration.forCategory(r.getString("category")).stage(now-r.getLong("created"),r.getInt("stage"),packets.size>450)
+            val matching=packets.filter { matchesOffer(it,r) }
+            val offers=matching.isNotEmpty()
+            val trusted=matching.any { credentials.verify(it.body.optJSONObject("credential"),it.origin,now)!=null }
+            val stage=configuration.forCategory(r.getString("category")).stage(now-r.getLong("created"),r.getInt("stage"),packets.size>=450,trusted)
             if(emit(r,"request",r.getString("text"),stage)) {
                 r.put("stage",stage).put("state",when { offers -> RequestState.OFFERED; peerCount==0 -> RequestState.DISCONNECTED; stage>0 -> RequestState.EXPANDING; else -> RequestState.SEARCHING }.name)
                 database.saveRequest(r)

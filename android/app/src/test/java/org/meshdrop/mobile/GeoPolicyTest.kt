@@ -7,6 +7,10 @@ class GeoPolicyTest {
     @Test fun urgentSearchStepsAndBoundaryUncertainty() {
         val policy=SearchPolicy(expansionMs=15000)
         assertEquals(listOf(0,0,1,2,3,3),listOf(0L,14999L,15000L,30000L,45000L,80000L).map { policy.stage(it,0,false) })
+        assertEquals(2,policy.stage(30000,0,false,false))
+        assertEquals(1,policy.stage(30000,0,false,true))
+        assertEquals(2,policy.stage(30000,2,false,true))
+        assertEquals(3,policy.stage(75000,0,false,true))
         val point=Position(0.0,0.0,5.0,1000)
         assertTrue(GeoPolicy.eligible(point,point.copy(latitude=0.0043),500.0,1000))
         assertFalse(GeoPolicy.eligible(point,point.copy(latitude=0.00449),500.0,1000))
