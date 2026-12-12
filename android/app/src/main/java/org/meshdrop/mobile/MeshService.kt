@@ -30,6 +30,8 @@ class MeshService : Service() {
             .setContentText("Discovering local devices and sharing location with participating peers")
             .setSmallIcon(android.R.drawable.stat_notify_chat).setContentIntent(open).setOngoing(true)
             .addAction(Notification.Action.Builder(null,"Stop",stop).build()).build())
+        manager.createNotificationChannel(NotificationChannel("responses","Assistance updates",NotificationManager.IMPORTANCE_HIGH))
+        engine?.enableDiscovery()
         if(engine==null && (!initializing || stopping)) {
             stopping=false
             initializing=true
@@ -37,7 +39,17 @@ class MeshService : Service() {
             val currentGeneration=++generation
             startup.execute {
                 try {
-                    val ready=MeshEngine(this) { listeners.forEach { it() } }
+                    val ready=MeshEngine(this,{ message ->
+                        if(!stopping && currentGeneration==generation && manager.areNotificationsEnabled() &&
+                            (android.os.Build.VERSION.SDK_INT<33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED)) {
+                            runCatching {
+                                manager.notify(2,Notification.Builder(this,"responses").setContentTitle("MeshDrop")
+                                    .setContentText(message).setStyle(Notification.BigTextStyle().bigText(message))
+                                    .setVisibility(Notification.VISIBILITY_SECRET).setAutoCancel(true)
+                                    .setSmallIcon(android.R.drawable.stat_notify_chat).setContentIntent(open).build())
+                            }
+                        }
+                    }) { listeners.forEach { it() } }
                     android.os.Handler(mainLooper).post {
                         if(stopping || currentGeneration!=generation) ready.close() else {
                             engine=ready
@@ -62,6 +74,7 @@ class MeshService : Service() {
     }
     fun stopCommunication() {
         startupStatus="Offline communication is stopped"
+        getSystemService(NotificationManager::class.java).cancel(2)
         generation++; stopping=true; gnss?.stop(); gnss=null; engine?.close(); engine=null
         stopForeground(STOP_FOREGROUND_REMOVE); listeners.forEach { it() }; stopSelf()
     }

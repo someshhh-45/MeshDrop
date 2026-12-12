@@ -25,6 +25,7 @@ class MainActivity : Activity() {
     }
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         val outer=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(24,32,24,16); setBackgroundColor(Color.rgb(245,247,250)) }
         outer.addView(TextView(this).apply { text="MeshDrop"; textSize=30f; setTextColor(Color.rgb(20,45,65)) })
         summary=TextView(this).apply { textSize=14f; setPadding(0,12,0,12) }; outer.addView(summary)
@@ -78,7 +79,12 @@ class MainActivity : Activity() {
     }
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray) {
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
-        if(requestCode==20 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED)start(false)
+        if(requestCode==20 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED) {
+            runCatching { start(false) }.onFailure {
+                pendingSOS=null
+                Toast.makeText(this,"Unable to start. Check permissions and retry.",Toast.LENGTH_LONG).show()
+            }
+        }
         else {
             pendingSOS=null
             Toast.makeText(this,"Request not queued. Allow precise location or use the dialer.",Toast.LENGTH_LONG).show()
@@ -138,6 +144,12 @@ class MainActivity : Activity() {
             "Messages" -> {
                 line("Private messages use HPKE encryption and signed device identities. Verify the device fingerprint with your contact; device identity is not responder certification.")
                 line("Your device fingerprint: ${engine.identity.id}")
+                button("Share public enrollment key") {
+                    val pem="-----BEGIN PUBLIC KEY-----\n"+engine.identity.publicKey.chunked(64).joinToString("\n")+"\n-----END PUBLIC KEY-----"
+                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                        type="text/plain"; putExtra(Intent.EXTRA_TEXT,pem)
+                    },"Share public key with your issuer"))
+                }
                 val contacts=engine.database.packets(System.currentTimeMillis()).filter { it.origin!=engine.identity.id && it.body.has("encryptionKey") }.distinctBy { it.origin }
                 if(contacts.isEmpty())line("Contacts appear after an eligible assistance request or offer is received.")
                 for(contact in contacts)button("Message ${contact.origin.take(12)}…") {
@@ -150,6 +162,7 @@ class MainActivity : Activity() {
             }
             "Requests" -> {
                 emergencyDial()
+                button("Enable nearby discovery and alerts") { start() }
                 if(engine.currentPosition()==null)button("Check location settings") {
                     startActivity(Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS))
                 }

@@ -8,7 +8,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** Owns lifecycle and scheduling; UI never owns the radio or persistent state. */
-class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseable {
+class MeshEngine(private val context: Context, private val alert:(String)->Unit, private val notify: () -> Unit) : AutoCloseable {
     val identity=DeviceIdentity()
     val database=MeshDatabase(context,identity)
     private val privateMessages=PrivateMessages(context)
@@ -39,9 +39,18 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
             close()
             throw failure
         }
-        runCatching { ble.start() }.onFailure { status="BLE permission unavailable; using Wi-Fi" }
-        runCatching { direct.start() }.onFailure { status="Wi-Fi Direct permission unavailable; using LAN" }
+        enableDiscovery()
         worker.scheduleWithFixedDelay({ runCatching { tick() }.onFailure { status="Operation failed; saved requests retained"; notify() } },1,5,TimeUnit.SECONDS)
+    }
+    fun enableDiscovery() {
+        val version=android.os.Build.VERSION.SDK_INT
+        if(version<31 || listOf("BLUETOOTH_SCAN","BLUETOOTH_CONNECT","BLUETOOTH_ADVERTISE").all {
+                context.checkSelfPermission("android.permission."+it)==android.content.pm.PackageManager.PERMISSION_GRANTED
+            })
+        runCatching { ble.start() }.onFailure { status="BLE permission unavailable; using Wi-Fi" }
+        if(version<33 || context.checkSelfPermission("android.permission.NEARBY_WIFI_DEVICES")==android.content.pm.PackageManager.PERMISSION_GRANTED)
+        runCatching { direct.start() }.onFailure { status="Wi-Fi Direct permission unavailable; using LAN" }
+
     }
     fun currentPosition():Position?=fix?.cached(System.currentTimeMillis())
     fun updatePosition(value:Position) { if(value.reliable(System.currentTimeMillis()))fix=value; notify() }
@@ -82,12 +91,16 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
     private fun tick() {
         val now=System.currentTimeMillis()
         database.prune(now)
+        runCatching { privateMessages.rotateIfDue(now) }.onFailure { status="Private key rotation delayed" }
         val packets=database.packets(now)
         synchronized(this) {
         for(r in database.requests()) {
             val state=RequestState.valueOf(r.getString("state"))
             if(r.getLong("expires")<=now) {
-                if(state !in Lifecycle.terminal) { r.put("state",RequestState.EXPIRED.name); database.saveRequest(r) }; continue
+                if(state !in Lifecycle.terminal) {
+                    r.put("state",RequestState.EXPIRED.name); database.saveRequest(r)
+                    alert("Search expired. If you still need help, start a new request.")
+                }; continue
             }
             val close=r.optString("closure","")
             if(close.isNotEmpty()) { if(r.has("position"))emit(r,close,"Request $close",r.getInt("stage")); continue }
@@ -148,11 +161,20 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
         check(database.store(MeshPacket.signed(body,identity),now)) { "Offer could not be stored" }; notify()
     }
     private fun receivePacket(packet:MeshPacket,now:Long):Boolean {
+        val fresh=packet.kind in setOf("offer","chat","request") && !database.hasPacket(packet.id)
         if(!database.store(packet,now))return false
+        if(fresh && packet.kind=="offer" && packet.requester==identity.id && database.requests().any {
+            !it.has("closure") && matchesOffer(packet,it)
+        })alert("Assistance offered. Review the device and credentials in Requests.")
+        if(fresh && packet.kind=="request" && packet.requester!=identity.id &&
+            packet.body.getString("category") in setOf("Medical","Rescue") &&
+            admission.allow("alert:"+packet.root,now,1) && admission.allow("nearby-alert",now,3))
+            alert("A nearby device requested urgent help. Review Nearby.")
         if(packet.kind=="chat" && packet.body.getString("recipient")==identity.id) {
             val context="meshdrop-private-v1:${packet.id}:${packet.origin}:${identity.id}"
             val text=privateMessages.decrypt(packet.body.getString("text"),context)
             database.conversation(JSONObject().put("id",packet.id).put("peer",packet.origin).put("text",text).put("at",now).put("direction","received").put("state","Decrypted on this device"))
+            if(fresh)alert("New private message. Open Messages to review.")
             val receipt=JSONObject(packet.body.toString()).put("id",UUID.nameUUIDFromBytes((packet.id+"receipt"+identity.id).toByteArray()).toString())
                 .put("kind","receipt").put("origin",identity.id).put("recipient",packet.origin).put("text",packet.id).put("encryptionKey",privateMessages.publicKey)
             check(database.store(MeshPacket.signed(receipt,identity),now))

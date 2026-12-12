@@ -83,6 +83,8 @@ class MeshDatabase(private val context: Context, private val identity: DeviceIde
     @Synchronized fun packets(now: Long): List<MeshPacket> = readableDatabase.rawQuery("SELECT id,payload FROM packets WHERE expires>? ORDER BY rowid",arrayOf(now.toString())).use { c ->
         buildList { while(c.moveToNext()) add(MeshPacket.parse(JSONObject(identity.decrypt(c.getBlob(1),"packet:"+c.getString(0))))) }
     }
+    @Synchronized fun hasPacket(id:String):Boolean =
+        readableDatabase.rawQuery("SELECT 1 FROM packets WHERE id=?",arrayOf(id)).use { it.moveToFirst() }
     @Synchronized fun store(packet: MeshPacket, now: Long): Boolean {
         val db=writableDatabase
         db.beginTransaction()
