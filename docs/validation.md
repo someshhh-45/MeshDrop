@@ -27,3 +27,9 @@ The first branch Android run failed on a BLE constructor reference. That was fix
 ## Physical results
 
 All physical tests remain **Blocked / not performed**: there are no attached phones. See physical-test-matrix.md. No requirement is marked accepted and complete on the strength of a build alone.
+
+## Location challenge and restart regression
+
+Local `npm run check` passed with 20 backend tests, 3 probe tests, type checks, the frontend build and lint. The desktop process test uses a real loopback connection and synthetic fixes. It checks that a wrong challenge proof disconnects, verifies cancellation, stops and relaunches the desktop process against the same database, verifies the persisted identity and cancellation, checks that location was cleared, then resubmits a late offer after restoring a valid location. The late offer must be rejected. Codec tests also reject malformed signed fields and trailing bytes in a signing key.
+
+This evidence covers a controlled desktop restart. It does not exercise an abrupt power loss, Android process death, an actual radio partition or a field deployment.

@@ -40,3 +40,12 @@ test('encrypted SQLite payload survives restart and transaction rollback',()=>{
   store=new NativeStore(dir);assert.deepEqual(store.get('request:1'),{secret:'private-location-fixture'});store.close();
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+test('reject signed malformed scopes and noncanonical key encodings',()=>{
+ for(const change of [{strictRegion:'false'},{created:Date.now()+0.5},{policy:42},{root:[randomUUID()]}]){
+  assert.equal(decode(packet({...body(),...change} as Body,pair.privateKey,pub)),undefined);
+ }
+ const alias=Buffer.concat([Buffer.from(pub,'base64'),Buffer.from([0])]).toString('base64');
+ const id=fingerprint(alias);
+ assert.equal(decode(packet({...body(),origin:id,requester:id},pair.privateKey,alias)),undefined);
+});

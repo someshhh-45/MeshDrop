@@ -33,7 +33,7 @@ const limiter=createRateLimiter();
 const links=new Map<string,{endpoint:Endpoint;at:number}>();
 const events:{at:number;kind:string;id?:string;peer?:string}[]=[];
 const sockets=new Set<Socket>();
-const closure=(b:Body)=>(db.get<{expires:number}>('closed:'+b.requester+':'+b.root)?.expires??0)>Date.now();
+const closure=(b:Body)=>!!(b.requester===self&&db.get<Request>('request:'+b.root)?.closure)||(db.get<{expires:number}>('closed:'+b.requester+':'+b.root)?.expires??0)>Date.now();
 const eligible=(b:Body,fix:Fix|undefined)=>(!['request','offer'].includes(b.kind)||!closure(b))&&!!fix&&validFix(fix)&&b.dataset===dataset&&b.policy===policyDigest&&resolveRegion(position(b),boundaries)===b.region&&(!(routing.strictRegion||b.strictRegion)||resolveRegion(fix,boundaries)===b.region)&&distanceKm(position(b),fix)*1000+fix.accuracy+b.position[2]<=routing.categories[b.category][b.stage];
 type Request={id:string;text:string;category:string;created:number;expires:number;stage:number;state:string;body?:Body;closure?:Body['kind']};
 function record(kind:string,id?:string,peer?:string){events.unshift({at:Date.now(),kind,id,peer});if(events.length>200)events.pop();}
@@ -100,7 +100,7 @@ wss.on('connection',ws=>{
   if(v.type==='location'){if(v.fix===null)current=undefined;else if(validFix(v.fix))current=v.fix;else throw Error('Location is stale or inaccurate');}
   else if(v.type==='request'){
    if(typeof v.text!=='string'||!v.text.trim()||v.text.length>1000||typeof v.category!=='string'||!['Medical','Rescue','Supplies','Other'].includes(v.category))throw Error('Enter a category and brief description');
-   if(db.list<Request>('request').length>=100||!limiter.allow('local-request',3,3)||db.list<Request>('request').filter(r=>r.expires>Date.now()).length>=10)throw Error('Request limit reached');
+   if(db.list<Request>('request').length>=100||!limiter.allow('local-request',3,3)||db.list<Request>('request').filter(r=>!r.closure&&r.expires>Date.now()).length>=10)throw Error('Request limit reached');
    const r:Request={id:randomUUID(),text:v.text.trim(),category:v.category,created:Date.now(),expires:Date.now()+routing.lifetimeMs,stage:0,state:'Awaiting location'};db.put('request:'+r.id,'request',r);
   }else if(v.type==='offer'){
    const request=rows().map(r=>decode(r.wire)?.body).find(b=>b!==undefined&&b.id===v.id&&b.kind==='request'&&b.origin!==self);
@@ -126,8 +126,8 @@ async function tick(){if(ticking)return;ticking=true;try{
  for(const r of db.list<Request>('request')){
   if(r.expires<=now){if(now-r.expires>7*86400000)db.remove('request:'+r.id);else if(!r.closure&&r.state!=='Expired'){r.state='Expired';db.put('request:'+r.id,'request',r);}continue;}
   if(r.closure){if(r.body&&r.body.kind!==r.closure)emit(r,r.closure);continue;}
-  if(!r.body){const fix=here();const region=fix&&resolveRegion(fix,boundaries);if(!fix||!region)continue;r.created=now;r.body={version:1,id:randomUUID(),root:r.id,origin:self,requester:self,kind:'request',text:r.text,category:r.category,created:r.created,expires:r.expires,position:[fix.latitude,fix.longitude,fix.accuracy,fix.timestamp],stage:0,dataset,region,strictRegion:routing.strictRegion,policy:policyDigest};if(emit(r,'request'))r.state='Searching';db.put('request:'+r.id,'request',r);}
-  const stage=Math.min(3,Math.floor((now-r.created)/routing.expansionMs));if(stage>r.stage&&rows().length<450){r.stage=stage;if(emit(r,'request'))r.state='Expanding';db.put('request:'+r.id,'request',r);}
+  if(!r.body){const fix=here();const region=fix&&resolveRegion(fix,boundaries);if(!fix||!region)continue;r.created=now;r.body={version:1,id:randomUUID(),root:r.id,origin:self,requester:self,kind:'request',text:r.text,category:r.category,created:r.created,expires:r.expires,position:[fix.latitude,fix.longitude,fix.accuracy,fix.timestamp],stage:0,dataset,region,strictRegion:routing.strictRegion,policy:policyDigest};if(!emit(r,'request'))continue;r.state='Searching';db.put('request:'+r.id,'request',r);}
+  const stage=Math.min(3,Math.floor((now-r.created)/routing.expansionMs));if(stage>r.stage&&rows().length<450){r.stage=stage;if(!emit(r,'request'))continue;r.state='Expanding';db.put('request:'+r.id,'request',r);}
  }
  for(const [id,v]of links)if(now-v.at>120000)links.delete(id);
  const targets=[...discovery.endpoints(),...[...links.values()].map(l=>l.endpoint)];const unique=[...new Map(targets.map(e=>[e.host+':'+e.port,e])).values()].slice(0,16);

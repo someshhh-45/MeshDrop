@@ -6,7 +6,14 @@ export type Body={version:1;id:string;root:string;origin:string;requester:string
 export type Packet={body:string;key:string;signature:string;hop:number};
 export const fingerprint=(key:string)=>createHash('sha256').update(Buffer.from(key,'base64')).digest('hex');
 export function verifySignature(key:string,signature:string,data:string){
- try{return key.length<=256&&signature.length<=256&&verify('sha256',Buffer.from(data),createPublicKey({key:Buffer.from(key,'base64'),format:'der',type:'spki'}),Buffer.from(signature,'base64'));}catch{return false;}
+ try{
+  if(key.length>256||signature.length>256)return false;
+  const der=Buffer.from(key,'base64');
+  const publicKey=createPublicKey({key:der,format:'der',type:'spki'});
+  return publicKey.asymmetricKeyDetails?.namedCurve==='prime256v1'&&
+   publicKey.export({format:'der',type:'spki'}).equals(der)&&
+   verify('sha256',Buffer.from(data),publicKey,Buffer.from(signature,'base64'));
+ }catch{return false;}
 }
 export function signed(data:object,key:KeyObject,publicKey:string){const text=JSON.stringify(data);return {data:text,key:publicKey,signature:sign('sha256',Buffer.from(text),key).toString('base64')};}
 export function packet(body:Body,key:KeyObject,publicKey:string):Packet {const s=signed(body,key,publicKey);return {body:s.data,key:s.key,signature:s.signature,hop:0};}
@@ -19,6 +26,9 @@ export function decode(value:unknown,now=Date.now()):{wire:Packet;body:Body}|und
   const p=value as Packet;
   if(typeof p.body!=='string'||p.body.length>14000||typeof p.key!=='string'||typeof p.signature!=='string'||!Number.isInteger(p.hop)||p.hop<0||p.hop>8)return;
   const b:Body=JSON.parse(p.body);
+  if(!b||typeof b.strictRegion!=='boolean'||!Number.isSafeInteger(b.created)||!Number.isSafeInteger(b.expires))return;
+  if([b.id,b.root,b.origin,b.requester,b.dataset].some(v=>typeof v!=='string'))return;
+  if(b.policy!==undefined&&(typeof b.policy!=='string'||!hash.test(b.policy)))return;
   if(b.version!==1||!uuid.test(b.id)||!uuid.test(b.root)||!hash.test(b.origin)||!hash.test(b.requester)||fingerprint(p.key)!==b.origin)return;
   if(!['request','offer','accepted','cancelled','resolved','chat','receipt'].includes(b.kind)||!['offer','chat','receipt'].includes(b.kind)&&b.origin!==b.requester)return;
   if(!Number.isFinite(b.created)||!Number.isFinite(b.expires)||b.created>now+5000||b.expires<=now||b.expires<=b.created||b.expires-b.created>1800000)return;

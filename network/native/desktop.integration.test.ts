@@ -12,11 +12,18 @@ import {Frames,signed,verifyResponse,packet,decode,fingerprint,type Body} from '
 async function freePort(){const s=createServer();await new Promise<void>(r=>s.listen(0,'127.0.0.1',r));const address=s.address();assert.ok(address&&typeof address!=='string');await new Promise<void>(r=>s.close(()=>r()));return address.port;}
 test('native desktop persistence, geographic rejection and signed closure over TCP',{timeout:30000},async()=>{
  const data=mkdtempSync(join(tmpdir(),'meshdrop-desktop-'));const tcp=await freePort(),bridge=await freePort();
- const child=spawn(process.execPath,['--import','tsx','network/native/desktop.ts'],{env:{...process.env,MESH_NATIVE_DATA:data,MESH_NATIVE_PORT:String(tcp),MESH_NATIVE_BRIDGE:String(bridge)},stdio:['ignore','pipe','pipe']});
- let output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);
+ const launch=()=>spawn(process.execPath,['--import','tsx','network/native/desktop.ts'],{env:{...process.env,MESH_NATIVE_DATA:data,MESH_NATIVE_PORT:String(tcp),MESH_NATIVE_BRIDGE:String(bridge)},stdio:['ignore','pipe','pipe']});
+ let child=launch();
+ const stop=async()=>{if(child.exitCode!==null||child.signalCode!==null)return;await new Promise<void>(resolve=>{child.once('exit',()=>resolve());child.kill('SIGTERM');});};
+ let output='';
+ const ready=async()=>{
+ output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);
+
+  await new Promise<void>((resolve,reject)=>{const limit=setTimeout(()=>reject(Error(output)),10000);child.stdout.on('data',()=>{if(output.includes('service ready')){clearTimeout(limit);resolve();}});child.on('exit',code=>{clearTimeout(limit);reject(Error('Startup '+code+output));});});
+ };
  let ws:WebSocket|undefined;
  try{
-  await new Promise<void>((resolve,reject)=>{const limit=setTimeout(()=>reject(Error(output)),10000);child.stdout.on('data',()=>{if(output.includes('service ready')){clearTimeout(limit);resolve();}});child.on('exit',code=>{clearTimeout(limit);reject(Error('Startup '+code+output));});});
+  await ready();
   ws=new WebSocket(`ws://127.0.0.1:${bridge}`,{origin:'http://localhost:5173'});
   let state:{messages:Body[];requests:{id:string}[]}|undefined;
   ws.on('message',raw=>{const v=JSON.parse(raw.toString());if(v.type==='native-state')state=v;});
@@ -41,5 +48,20 @@ test('native desktop persistence, geographic rejection and signed closure over T
   await waitFor(()=>!!state?.messages.some(m=>m.kind==='cancelled'));
   assert.equal(await exchange({...offer,id:randomUUID()}),false);
   assert.ok(decode(packet(offer,keys.privateKey,pub)));
- }finally{ws?.close();child.kill('SIGTERM');await new Promise<void>(r=>{if(child.exitCode!==null)r();else child.once('exit',()=>r());});rmSync(data,{recursive:true,force:true});}
+  ws.close();
+  await stop();
+  child=launch();
+  await ready();
+  ws=new WebSocket(`ws://127.0.0.1:${bridge}`,{origin:'http://localhost:5173'});
+  const restored=await new Promise<{self:string;location:boolean;requests:{id:string;state:string}[]}>((resolve,reject)=>{
+   ws!.once('message',raw=>resolve(JSON.parse(raw.toString())));
+   ws!.once('error',reject);
+  });
+  assert.equal(restored.self,request.requester);
+  assert.equal(restored.location,false);
+  assert.equal(restored.requests.find(r=>r.id===request.root)?.state,'cancelled');
+  ws.send(JSON.stringify({type:'location',fix:{latitude:12.9716,longitude:77.5946,accuracy:5,timestamp:Date.now()}}));
+  await new Promise<void>(resolve=>ws!.once('message',()=>resolve()));
+  assert.equal(await exchange({...offer,id:randomUUID()}),false);
+ }finally{ws?.close();await stop();rmSync(data,{recursive:true,force:true});}
 });

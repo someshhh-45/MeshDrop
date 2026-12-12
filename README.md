@@ -4,6 +4,8 @@ Offline disaster-communication application under development. **Not production-r
 
 This branch adds a native Android assistance workflow using GPS, bundled offline state boundaries, persistent requests, signed public messages, local Wi-Fi, Wi-Fi Direct integration and BLE endpoint negotiation. Android HPKE private messages, SQLCipher storage, responder credential verification and a native-compatible desktop assistance client are included. Deployment trust enrollment, hardware validation and the remaining acceptance gates are unfinished. Physical-device validation has not been performed.
 
+**Upgrade both peers together.** The signed location challenge introduced in revision `4eed1aa` changes the wire exchange. Earlier builds cannot participate. Any participating key holder can request location. Public traffic can be observed on the LAN. See [protocol and privacy limits](docs/native-application.md#coordinated-protocol-upgrade).
+
 ## Android
 
 Open `android/` in Android Studio with JDK 17 and Android SDK 36, or run:
