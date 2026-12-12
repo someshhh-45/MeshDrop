@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import './App.css';
 type Request={id:string;text:string;category:string;state:string;stage:number;radius:number;expires:number};
 type Message={id:string;root:string;origin:string;requester:string;kind:string;text:string;category:string;acknowledged:number};
-type State={self:string;location:boolean;discovered:number;peers:{id:string;lastContact:number}[];requests:Request[];messages:Message[];events:{at:number;kind:string;id?:string;peer?:string}[]};
+type State={self:string;contacts:{id:string;peer:string}[];conversations:{id:string;peer:string;text:string;direction:string;state:string;at:number}[];location:boolean;discovered:number;peers:{id:string;lastContact:number}[];requests:Request[];messages:Message[];events:{at:number;kind:string;id?:string;peer?:string}[]};
 export default function NativeDesktop(){
  const [state,setState]=useState<State>();const [error,setError]=useState('');const [description,setDescription]=useState('');const [category,setCategory]=useState('Medical');const [sharing,setSharing]=useState(false);const [tab,setTab]=useState('Home');const socket=useRef<WebSocket|null>(null);
  useEffect(()=>{let stopped=false;let timer:ReturnType<typeof setTimeout>;const connect=()=>{const ws=new WebSocket('ws://127.0.0.1:8787');socket.current=ws;ws.onmessage=e=>{try{const data=JSON.parse(String(e.data));if(data.type==='native-state')setState(data);if(data.type==='error')setError(data.message);}catch{/* invalid bridge response */}};ws.onclose=()=>{setState(undefined);if(!stopped)timer=setTimeout(connect,2000);};};connect();return()=>{stopped=true;clearTimeout(timer);socket.current?.close();};},[]);
@@ -12,7 +12,7 @@ export default function NativeDesktop(){
  const nearby=state?.messages.filter(m=>m.kind==='request'&&m.requester!==state.self&&!closed(m.root,m.requester)).filter((m,i,a)=>a.findLastIndex(x=>x.root===m.root&&x.requester===m.requester)===i)??[];
  return <main style={{maxWidth:1000,margin:'auto',padding:32,color:'#dbe9f2',fontFamily:'system-ui'}}>
   <header><h1>MeshDrop</h1><p>Offline assistance · native device network</p><p>{state?`${state.peers.length} authenticated contacts · ${state.discovered} advertised devices · ${state.location?'Location ready':'Waiting for reliable location'}`:'Waiting for native desktop service — run npm run native:desktop'}</p></header>
-  <nav style={{display:'flex',gap:12,flexWrap:'wrap'}}>{['Home','Nearby','Requests','Monitor'].map(t=><button key={t} onClick={()=>setTab(t)} aria-pressed={tab===t}>{t}</button>)}</nav>
+  <nav style={{display:'flex',gap:12,flexWrap:'wrap'}}>{['Home','Nearby','Requests','Messages','Monitor'].map(t=><button key={t} onClick={()=>setTab(t)} aria-pressed={tab===t}>{t}</button>)}</nav>
   {error&&<p role="alert" style={{color:'#ffb5aa'}}>{error}</p>}
   {tab==='Home'&&<section><h2>Need rescue?</h2>
    <button style={{background:'#ab1937',color:'white',padding:'16px 24px',fontWeight:700,fontSize:18}} disabled={!state} onClick={()=>{
@@ -26,13 +26,24 @@ export default function NativeDesktop(){
     <label>Assistance category <select value={category} onChange={e=>setCategory(e.target.value)}>{['Medical','Rescue','Supplies','Other'].map(c=><option key={c}>{c}</option>)}</select></label>
     <label>Description <textarea required maxLength={1000} value={description} onChange={e=>setDescription(e.target.value)} placeholder="What help do you need?" style={{display:'block',width:'100%',minHeight:120}}/></label>
     <button disabled={!state||!description.trim()}>Request assistance</button>
-   </form><p>Requests are stored locally while disconnected. MeshDrop supplements official emergency services. Private conversations are currently available between Android participants; this desktop view handles public assistance.</p></section>}
+   </form><p>Requests are stored locally while disconnected. MeshDrop supplements official emergency services. Use Messages for private details after exchanging a request or offer.</p></section>}
   {tab==='Nearby'&&<section><h2>Nearby requests</h2>{nearby.length===0?<p>No eligible requests received.</p>:nearby.map(m=><article key={m.id}><h3>{m.category}</h3><p>{m.text}</p><button onClick={()=>send({type:'offer',id:m.id})}>Offer assistance as an unverified volunteer</button></article>)}</section>}
   {tab==='Requests'&&<section><h2>Your requests</h2>{state?.requests.length?state.requests.slice().reverse().map(r=><article key={r.id}><h3>{r.category} · {r.state}</h3><p>{r.text}</p>
    {!['accepted','resolved','cancelled','Expired'].includes(r.state)&&<p>{!state.location?'Waiting for location. Forwarding paused.':!state.discovered&&!state.peers.length?'No peer visible. Retrying automatically.':'Delivery depends on a connected path.'} Search limit {r.radius} m · expires {new Date(r.expires).toLocaleTimeString()}</p>}<p>{state.messages.filter(m=>m.root===r.id&&m.kind==='request').reduce((n,m)=>n+m.acknowledged,0)} stored-copy acknowledgements across search stages. This does not confirm assistance.</p>
    {!['accepted','resolved','cancelled','Expired'].includes(r.state)&&<><button onClick={()=>send({type:'close',id:r.id,outcome:'cancelled'})}>Cancel request</button>{state.messages.filter(m=>m.kind==='offer'&&m.requester===state.self&&m.root===r.id).map(m=><button key={m.id} onClick={()=>{if(window.confirm('Accept this unverified participant? This stops the search but does not confirm rescue.'))send({type:'close',id:r.id,outcome:'accepted',offerId:m.id});}}>Accept unverified offer {m.origin.slice(0,8)}…</button>)}</>}
    {r.state==='accepted'&&<button onClick={()=>send({type:'close',id:r.id,outcome:'resolved'})}>Mark assistance resolved</button>}
   </article>):<p>No saved requests.</p>}</section>}
+  {tab==='Messages'&&<section><h2>Private messages</h2>
+   <p>Verify the device fingerprint before sharing sensitive details. Message contents are encrypted. Location and routing details remain public.</p>
+   <p style={{overflowWrap:'anywhere'}}>Your fingerprint · {state?.self}</p>
+   {!state?.contacts.length&&<p>No active contacts. Exchange a request or offer first.</p>}
+   {state?.contacts.map(c=><form key={c.peer} onSubmit={e=>{
+    e.preventDefault();const input=e.currentTarget.elements.namedItem('message') as HTMLInputElement;
+    if(input.value.trim())send({type:'private',id:c.id,text:input.value});
+   }}><p style={{overflowWrap:'anywhere'}}>{c.peer}</p>
+    <input required maxLength={1000} name="message" aria-label={'Message '+c.peer} placeholder="Private message"/><button>Send privately</button></form>)}
+   {state?.conversations.slice().reverse().map(m=><article key={m.id}><h3>{m.direction} · {m.peer.slice(0,12)}</h3><p style={{overflowWrap:'anywhere'}}>{m.text}</p><small>{new Date(m.at).toLocaleString()} · {m.state}</small></article>)}
+  </section>}
   {tab==='Monitor'&&<section><h2>Device monitoring</h2><p>Observed contacts only. Missing contacts do not prove a network partition; advertised devices are not necessarily reachable.</p><h3>Authenticated contacts</h3>{state?.peers.map(p=><p key={p.id}>{p.id.slice(0,20)}… · last exchange {new Date(p.lastContact).toLocaleTimeString()}</p>)}<h3>Local events</h3>{state?.events.map((e,i)=><p key={i}>{new Date(e.at).toLocaleTimeString()} · {e.kind}{e.peer?` · ${e.peer.slice(0,12)}…`:''}</p>)}</section>}
  </main>;
 }

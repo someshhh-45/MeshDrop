@@ -8,10 +8,16 @@ import {cachedFix} from '../locationConfidence';
 import {createRateLimiter} from '../rateLimiter';
 import {Frames,decode,packet,position,radii,signed,verifyResponse,fingerprint,type Body,type Packet} from './protocol';
 import {NativeStore,type StoredPacket} from './store';
+import {mailbox,encrypt} from './private';
 import {Discovery,type Endpoint} from './discovery';
 const directory=process.env.MESH_NATIVE_DATA??'.meshdrop/native';
 const tcpPort=Number(process.env.MESH_NATIVE_PORT??42420),bridgePort=Number(process.env.MESH_NATIVE_BRIDGE??8787);
 if(![tcpPort,bridgePort].every(p=>Number.isInteger(p)&&p>=1024&&p<=65535))throw Error('Invalid listen port');const db=new NativeStore(directory);
+let inbox=await mailbox(db);
+type Conversation={id:string;peer:string;at:number;direction:'sent'|'received';text:string;state:string};
+const history=()=>db.list<Conversation>('conversation').sort((a,b)=>a.at-b.at);
+const context=(id:string,from:string,to:string)=>['meshdrop-private-v1',id,from,to].join(':');
+const privateContacts=()=>rows().map(r=>decode(r.wire)?.body).filter((b):b is Body=>!!b&&!!b.encryptionKey&&b.origin!==self&&['request','offer','chat'].includes(b.kind)&&(!b.recipient||b.recipient===self)).sort((a,b)=>b.stage-a.stage);
 const privatePath=directory+'/identity.pem';
 let pem:Buffer;
 try{pem=readFileSync(privatePath);}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;const pair=generateKeyPairSync('ec',{namedCurve:'prime256v1'});pem=Buffer.from(pair.privateKey.export({format:'pem',type:'pkcs8'}));writeFileSync(privatePath,pem,{flag:'wx',mode:0o600});}
@@ -38,13 +44,34 @@ const eligible=(b:Body,fix:Fix|undefined)=>(!['request','offer'].includes(b.kind
 type Request={id:string;text:string;category:string;created:number;expires:number;stage:number;state:string;body?:Body;closure?:Body['kind']};
 function record(kind:string,id?:string,peer?:string){events.unshift({at:Date.now(),kind,id,peer});if(events.length>200)events.pop();}
 function rows(){return db.list<StoredPacket>('packet').filter(r=>r.expires>Date.now());}
-function accept(wire:Packet){
+function accept(wire:Packet,nested=false){
  const decoded=decode(wire);if(!decoded||!eligible(decoded.body,here())){record('Geographic or signature rejection');return false;}
  const b=decoded.body;const old=db.get<StoredPacket>('packet:'+b.id);if(old)return old.wire.signature===wire.signature;
  if(['request','offer'].includes(b.kind)&&closure(b))return false;
  if(!limiter.allow('origin:'+b.origin,30,30)||rows().length>=(b.kind==='request'?480:500))return false;
- db.transaction(()=>{db.put('packet:'+b.id,'packet',{wire,sent:[],expires:b.expires});if(['accepted','cancelled','resolved'].includes(b.kind))db.put('closed:'+b.requester+':'+b.root,'closed',{id:'closed:'+b.requester+':'+b.root,expires:b.expires});});
+ const save=()=>{db.put('packet:'+b.id,'packet',{wire,sent:[],expires:b.expires});if(['accepted','cancelled','resolved'].includes(b.kind))db.put('closed:'+b.requester+':'+b.root,'closed',{id:'closed:'+b.requester+':'+b.root,expires:b.expires});};
+ if(nested)save();else db.transaction(save);
  record('Stored '+b.kind,b.id,b.origin);return true;
+}
+async function receive(wire:Packet,b:Body){
+ if(b.recipient!==self||!['chat','receipt'].includes(b.kind))return accept(wire);
+ if(!eligible(b,here()))return false;
+ const existing=db.get<StoredPacket>('packet:'+b.id);
+ if(existing)return existing.wire.signature===wire.signature;
+ if(b.kind==='receipt'){
+  const sent=db.get<Conversation>('conversation:'+b.text);
+  if(!sent||sent.direction!=='sent'||sent.peer!==b.origin||!accept(wire))return false;
+  db.put('conversation:'+sent.id,'conversation',{...sent,state:'Recipient confirmed decryption'});
+  return true;
+ }
+ const text=await inbox.decrypt(b.text,context(b.id,b.origin,self));
+ if(history().length>=2000||db.get<Conversation>('conversation:'+b.id))return false;
+ const receipt={...b,kind:'receipt' as const,id:randomUUID(),origin:self,recipient:b.origin,text:b.id,encryptionKey:inbox.publicKey};
+ db.transaction(()=>{
+  if(!accept(wire,true)||!accept(packet(receipt,key,publicKey),true))throw Error('Cannot store message and receipt');
+  db.put('conversation:'+b.id,'conversation',{id:b.id,peer:b.origin,at:Date.now(),direction:'received',text,state:'Decrypted here'});
+ });
+ return true;
 }
 const server=createServer(socket=>{
  if(sockets.size>=16||!limiter.allow('ip:'+socket.remoteAddress,60,60)){socket.destroy();return;}
@@ -60,7 +87,7 @@ const server=createServer(socket=>{
   const response=verifyResponse(await frames.read(),challenge,'send');
   if(response.peer!==participant.peer||!limiter.allow('link:'+response.peer,30,30))throw Error('Rate limit');
   const decoded=decode(response.data.packet);if(!decoded)throw Error('Invalid packet');
-  const accepted=accept(decoded.wire);
+  const accepted=await receive(decoded.wire,decoded.body);
   if(links.size<64)links.set(response.peer,{endpoint:{host:socket.remoteAddress!.replace('::ffff:',''),port:42420},at:Date.now()});
   frames.write(signed({type:'ack',nonce:hello.nonce,time:Date.now(),id:decoded.body.id,accepted},key,publicKey));socket.end();broadcast();
  })().catch(()=>socket.destroy());
@@ -85,8 +112,8 @@ async function send(endpoint:Endpoint,row:StoredPacket){
   row.sent.push(remote.peer);db.put('packet:'+decoded.body.id,'packet',row);links.set(remote.peer,{endpoint,at:Date.now()});record('Peer acknowledged storage',decoded.body.id,remote.peer);return true;
  }catch{return false;}finally{socket.destroy();}
 }
-const wss=new WebSocketServer({host:'127.0.0.1',port:bridgePort,maxPayload:16384,verifyClient:({origin}:{origin:string})=>/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)});
-function snapshot(){return {type:'native-state',self,location:!!here(),discovered:discovery.endpoints().length,peers:[...links].map(([id,v])=>({id,lastContact:v.at})),requests:db.list<Request>('request').map(r=>({...r,radius:routing.categories[r.category][r.stage]})),messages:rows().flatMap(row=>{const v=decode(row.wire);return v&&!['chat','receipt'].includes(v.body.kind)?[{...v.body,acknowledged:row.sent.length}]:[];}),events};}
+const wss=new WebSocketServer({host:'127.0.0.1',port:bridgePort,maxPayload:16384,verifyClient:({origin}:{origin:string})=>/^https?:\/\/(localhost|127\.0\.0\.1):(5173|4173)$/.test(origin)});
+function snapshot(){return {type:'native-state',self,conversations:history().slice(-100),contacts:privateContacts().map(b=>({id:b.id,peer:b.origin})).filter((c,i,a)=>a.findIndex(other=>other.peer===c.peer)===i),location:!!here(),discovered:discovery.endpoints().length,peers:[...links].map(([id,v])=>({id,lastContact:v.at})),requests:db.list<Request>('request').map(r=>({...r,radius:routing.categories[r.category][r.stage]})),messages:rows().flatMap(row=>{const v=decode(row.wire);return v&&!['chat','receipt'].includes(v.body.kind)?[{...v.body,acknowledged:row.sent.length}]:[];}),events};}
 function broadcast(){const text=JSON.stringify(snapshot());for(const ws of wss.clients)if(ws.readyState===WebSocket.OPEN)ws.send(text);}
 function emit(r:Request,kind:Body['kind']){
  if(!r.body)return false;
@@ -95,7 +122,7 @@ function emit(r:Request,kind:Body['kind']){
  r.body=b;db.put('request:'+r.id,'request',r);return true;
 }
 wss.on('connection',ws=>{
- ws.send(JSON.stringify(snapshot()));ws.on('message',raw=>{try{
+ ws.send(JSON.stringify(snapshot()));ws.on('message',async raw=>{try{
   const v=JSON.parse(raw.toString()) as Record<string,unknown>;
   if(v.type==='location'){if(v.fix===null)current=undefined;else if(validFix(v.fix))current=v.fix;else throw Error('Location is stale or inaccurate');}
   else if(v.type==='request'){
@@ -104,10 +131,21 @@ wss.on('connection',ws=>{
    if(db.list<Request>('request').some(r=>r.text===description&&r.category===v.category&&!r.closure&&r.expires>Date.now()))throw Error('Already queued. Check your requests.');
    if(db.list<Request>('request').length>=100||!limiter.allow('local-request',3,3)||db.list<Request>('request').filter(r=>!r.closure&&r.expires>Date.now()).length>=10)throw Error('Request limit reached');
    const r:Request={id:randomUUID(),text:v.text.trim(),category:v.category,created:Date.now(),expires:Date.now()+routing.lifetimeMs,stage:0,state:'Awaiting location'};db.put('request:'+r.id,'request',r);
+  }else if(v.type==='private'){
+   const contact=privateContacts().find(b=>b.id===v.id);
+   if(!contact?.encryptionKey||typeof v.text!=='string'||!limiter.allow('local-private',20,20))throw Error('Contact unavailable or message limit reached');
+   const id=randomUUID(),peer=contact.origin,text=v.text.trim();
+   const cipher=await encrypt(contact.encryptionKey,text,context(id,self,peer));
+   const chat={...contact,id,kind:'chat' as const,recipient:peer,origin:self,text:cipher,encryptionKey:inbox.publicKey};
+   if(history().length>=2000)throw Error('Conversation storage full');
+   db.transaction(()=>{
+    if(!accept(packet(chat,key,publicKey),true))throw Error('Message not queued. Check location and contact expiry.');
+    db.put('conversation:'+id,'conversation',{id,peer,at:Date.now(),direction:'sent',text,state:'Queued · awaiting decryption receipt'});
+   });
   }else if(v.type==='offer'){
    const request=rows().map(r=>decode(r.wire)?.body).find(b=>b!==undefined&&b.id===v.id&&b.kind==='request'&&b.origin!==self);
    if(!request||closure(request)||!limiter.allow('local-offer',6,6))throw Error('Request unavailable');
-   if(!accept(packet({...request,id:randomUUID(),origin:self,kind:'offer',text:'Unverified volunteer offers assistance',encryptionKey:undefined},key,publicKey)))throw Error('Offer not stored');
+   if(!accept(packet({...request,id:randomUUID(),origin:self,kind:'offer',text:'Unverified volunteer offers assistance',encryptionKey:inbox.publicKey},key,publicKey)))throw Error('Offer not stored');
   }else if(v.type==='close'){
    if(typeof v.id!=='string'||!['accepted','cancelled','resolved'].includes(String(v.outcome)))throw Error('Invalid action');
    const r=db.get<Request>('request:'+v.id);if(!r||r.expires<=Date.now())throw Error('Request unavailable');
@@ -129,12 +167,14 @@ let ticking=false;const backoff=new Map<string,{at:number;attempts:number}>();
 const timer=setInterval(()=>void tick(),5000);
 async function tick(){if(ticking)return;ticking=true;try{
  const now=Date.now();
+ if(now-(db.get<{created:number}[]>('private-keys')?.[0]?.created??0)>=7*86400000)inbox=await mailbox(db,now);
+ for(const m of history())if(now-m.at>7*86400000)db.remove('conversation:'+m.id);
  for(const r of db.list<StoredPacket>('packet'))if(r.expires<=now){const b=JSON.parse(r.wire.body) as Body;db.remove('packet:'+b.id);}
  for(const r of db.list<{id:string;expires:number}>('closed'))if(r.expires<=now)db.remove(r.id);
  for(const r of db.list<Request>('request')){
   if(r.expires<=now){if(now-r.expires>7*86400000)db.remove('request:'+r.id);else if(!r.closure&&r.state!=='Expired'){r.state='Expired';db.put('request:'+r.id,'request',r);}continue;}
   if(r.closure){if(r.body&&r.body.kind!==r.closure)emit(r,r.closure);continue;}
-  if(!r.body){const fix=here();const region=fix&&resolveRegion(fix,boundaries);if(!fix||!region)continue;r.created=now;r.body={version:1,id:randomUUID(),root:r.id,origin:self,requester:self,kind:'request',text:r.text,category:r.category,created:r.created,expires:r.expires,position:[fix.latitude,fix.longitude,fix.accuracy,fix.timestamp],stage:0,dataset,region,strictRegion:routing.strictRegion,policy:policyDigest};if(!emit(r,'request'))continue;r.state='Searching';db.put('request:'+r.id,'request',r);}
+  if(!r.body){const fix=here();const region=fix&&resolveRegion(fix,boundaries);if(!fix||!region)continue;r.created=now;r.body={version:1,id:randomUUID(),root:r.id,origin:self,requester:self,kind:'request',text:r.text,category:r.category,created:r.created,expires:r.expires,position:[fix.latitude,fix.longitude,fix.accuracy,fix.timestamp],stage:0,dataset,region,strictRegion:routing.strictRegion,encryptionKey:inbox.publicKey,policy:policyDigest};if(!emit(r,'request'))continue;r.state='Searching';db.put('request:'+r.id,'request',r);}
   const interval=['Medical','Rescue'].includes(r.category)?routing.urgentExpansionMs:routing.expansionMs;const stage=Math.min(3,Math.floor((now-r.created)/interval));if(stage>r.stage&&rows().length<450){r.stage=stage;if(!emit(r,'request'))continue;r.state='Expanding';db.put('request:'+r.id,'request',r);}
  }
  for(const [id,v]of links)if(now-v.at>120000)links.delete(id);

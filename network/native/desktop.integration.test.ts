@@ -8,6 +8,8 @@ import {join} from 'node:path';
 import {createServer,createConnection} from 'node:net';
 import {generateKeyPairSync,randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
+import {mailbox,encrypt} from './private';
+import {NativeStore} from './store';
 import {Frames,signed,verifyResponse,packet,decode,fingerprint,type Body} from './protocol';
 async function freePort(){const s=createServer();await new Promise<void>(r=>s.listen(0,'127.0.0.1',r));const address=s.address();assert.ok(address&&typeof address!=='string');await new Promise<void>(r=>s.close(()=>r()));return address.port;}
 test('native desktop persistence, geographic rejection and signed closure over TCP',{timeout:30000},async()=>{
@@ -25,7 +27,7 @@ test('native desktop persistence, geographic rejection and signed closure over T
  try{
   await ready();
   ws=new WebSocket(`ws://127.0.0.1:${bridge}`,{origin:'http://localhost:5173'});
-  let state:{messages:Body[];requests:{id:string}[]}|undefined;
+  let state:{conversations:{text:string;direction:string;id:string;state:string}[];messages:Body[];requests:{id:string}[]}|undefined;
   ws.on('message',raw=>{const v=JSON.parse(raw.toString());if(v.type==='native-state')state=v;});
   await new Promise<void>((r,j)=>{ws!.once('open',r);ws!.once('error',j);});
   ws.send(JSON.stringify({type:'location',fix:{latitude:12.9716,longitude:77.5946,accuracy:5,timestamp:Date.now()}}));
@@ -40,9 +42,22 @@ test('native desktop persistence, geographic rejection and signed closure over T
     frames.write(signed({type:'authenticate',nonce:wrongProof?randomUUID():challenge.data.proof,server:challenge.peer,time:Date.now()},keys.privateKey,pub));
     if(wrongProof){await assert.rejects(frames.read());return false;}
     const report=verifyResponse(await frames.read(),nonce,'location');frames.write(signed({type:'send',nonce:report.data.challenge,time:Date.now(),packet:packet(body,keys.privateKey,pub)},keys.privateKey,pub));const response=verifyResponse(await frames.read(),nonce,'ack');return response.data.accepted;}finally{socket.destroy();}}
-  const offer={...request,id:randomUUID(),origin,kind:'offer' as const,text:'Test offer'};
+  const helperStore=new NativeStore(join(data,'helper'));
+  const helper=await mailbox(helperStore);
+  helperStore.close();
+  const offer={...request,encryptionKey:helper.publicKey,id:randomUUID(),origin,kind:'offer' as const,text:'Test offer'};
   assert.equal(await exchange(offer,true),false);
   assert.equal(await exchange(offer),true);
+  const id=randomUUID();
+  const cipher=await encrypt(request.encryptionKey!,'Private reply','meshdrop-private-v1:'+id+':'+origin+':'+request.origin);
+  assert.equal(await exchange({...offer,id,kind:'chat',recipient:request.origin,text:cipher}),true);
+  await waitFor(()=>!!state?.conversations.some(c=>c.text==='Private reply'&&c.direction==='received'));
+  ws.send(JSON.stringify({type:'private',id:offer.id,text:'Received privately'}));
+  await waitFor(()=>!!state?.conversations.some(c=>c.direction==='sent'));
+  const sent=state!.conversations.find(c=>c.direction==='sent')!;
+  assert.equal(await exchange({...offer,id:randomUUID(),kind:'receipt',recipient:request.origin,text:sent.id}),true);
+  await waitFor(()=>!!state?.conversations.some(c=>c.state==='Recipient confirmed decryption'));
+  assert.ok(!state!.messages.some(m=>m.kind==='chat'||m.kind==='receipt'));
   assert.equal(await exchange({...offer,id:randomUUID(),position:[0,0,5,request.created]}),false);
   ws.send(JSON.stringify({type:'close',id:request.root,outcome:'cancelled'}));
   await waitFor(()=>!!state?.messages.some(m=>m.kind==='cancelled'));
