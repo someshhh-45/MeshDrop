@@ -23,7 +23,10 @@ class BoundaryDatabase(context: Context, level:String="ADM1") {
             require(hash==meta.getString("sha256")) { "Boundary integrity check failed" }
             zones=parse(JSONObject(String(bytes,Charsets.UTF_8)))
             dataset=hash; status="Offline boundaries ready"
-        }.onFailure { status="Offline boundaries unavailable; geographical requests blocked" }
+        }.onFailure { error ->
+            android.util.Log.e("MeshDrop", "Offline boundary initialization failed for $level", error)
+            status="Offline boundaries unavailable; geographical requests blocked (${error.javaClass.simpleName}: ${error.message ?: "no detail"})"
+        }
     }
     private fun parse(json:JSONObject):List<Zone> {
         require(json.getString("type")=="FeatureCollection")
