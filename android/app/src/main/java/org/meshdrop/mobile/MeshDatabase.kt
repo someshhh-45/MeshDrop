@@ -94,7 +94,7 @@ class MeshDatabase(private val context: Context, private val identity: DeviceIde
             }
             if (packet.kind in setOf("request","offer") && closed(packet.root,packet.requester,now)) return false
             val count=db.rawQuery("SELECT COUNT(*) FROM packets",null).use { it.moveToFirst(); it.getInt(0) }
-            if(count >= 500) return false
+            if(count >= 500 || (count>=480 && packet.kind=="request")) return false
             db.insertOrThrow("packets",null,ContentValues().apply {
                 put("id",packet.id); put("root",packet.root); put("requester",packet.requester); put("kind",packet.kind); put("expires",packet.expires)
                 put("payload",identity.encrypt(packet.encode().toString(),"packet:"+packet.id))

@@ -14,6 +14,7 @@ class MainActivity : Activity() {
     private var bound=false
     private lateinit var content:LinearLayout
     private lateinit var summary:TextView
+    private var pendingSOS:String?=null
     private var page="Home"
     private var renderedPage=""
     private val handler=Handler(Looper.getMainLooper())
@@ -37,10 +38,38 @@ class MainActivity : Activity() {
     override fun onStop() { service?.unsubscribe(changed); if(bound)unbindService(connection); bound=false; service=null; super.onStop() }
     private fun line(value:String) { content.addView(TextView(this).apply { text=value; textSize=17f; setTextColor(Color.rgb(30,45,60)); setPadding(8,12,8,12) }) }
     private fun button(label:String,action:()->Unit) { content.addView(Button(this).apply { text=label; setOnClickListener { runCatching(action).onFailure { Toast.makeText(this@MainActivity,it.message?:"Operation failed",Toast.LENGTH_LONG).show() } } }) }
+    private fun emergencyDial() {
+        button("Open dialer · 112 (India)") {
+            startActivity(Intent(Intent.ACTION_DIAL,android.net.Uri.parse("tel:112")))
+        }
+    }
+    private fun emergencyActions() {
+        button("Flood SOS · I need rescue") {
+            val details=EditText(this).apply {
+                hint="Optional: people, floor, landmark, injuries"
+                filters=arrayOf(android.text.InputFilter.LengthFilter(300))
+            }
+            AlertDialog.Builder(this).setTitle("Request flood rescue")
+                .setMessage("Shares your GPS and request with participating devices. Anyone nearby can join. This does not contact emergency services. Without GPS or peers, delivery waits.")
+                .setView(details).setNegativeButton("Back",null)
+                .setPositiveButton("Queue SOS") { _,_ ->
+                    pendingSOS="Flood rescue needed. "+details.text.toString().trim()
+                    if(service?.engine==null)runCatching { start() }.onFailure {
+                        pendingSOS=null
+                        Toast.makeText(this,"SOS could not start. Try 112 in India.",Toast.LENGTH_LONG).show()
+                    } else refresh()
+                }.show()
+        }
+        (content.getChildAt(content.childCount-1) as Button).apply {
+            setBackgroundColor(Color.rgb(166,25,44)); setTextColor(Color.WHITE); textSize=20f
+            minHeight=(64*resources.displayMetrics.density).toInt()
+        }
+        emergencyDial()
+    }
     private fun start(askPermissions:Boolean=true) {
         val permissions=mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION)
-        if(Build.VERSION.SDK_INT>=31)permissions.addAll(listOf(Manifest.permission.BLUETOOTH_SCAN,Manifest.permission.BLUETOOTH_CONNECT,Manifest.permission.BLUETOOTH_ADVERTISE))
-        if(Build.VERSION.SDK_INT>=33)permissions.addAll(listOf(Manifest.permission.POST_NOTIFICATIONS,Manifest.permission.NEARBY_WIFI_DEVICES))
+        if(pendingSOS==null && Build.VERSION.SDK_INT>=31)permissions.addAll(listOf(Manifest.permission.BLUETOOTH_SCAN,Manifest.permission.BLUETOOTH_CONNECT,Manifest.permission.BLUETOOTH_ADVERTISE))
+        if(pendingSOS==null && Build.VERSION.SDK_INT>=33)permissions.addAll(listOf(Manifest.permission.POST_NOTIFICATIONS,Manifest.permission.NEARBY_WIFI_DEVICES))
         if(askPermissions && permissions.any { checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED }) { requestPermissions(permissions.toTypedArray(),20); return }
         startForegroundService(Intent(this,MeshService::class.java))
         if(bound)unbindService(connection)
@@ -50,7 +79,10 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray) {
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
         if(requestCode==20 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED)start(false)
-        else Toast.makeText(this,"Precise location is required for geographical requests",Toast.LENGTH_LONG).show()
+        else {
+            pendingSOS=null
+            Toast.makeText(this,"Request not queued. Allow precise location or use the dialer.",Toast.LENGTH_LONG).show()
+        }
     }
     private fun refresh() {
         if(isDestroyed || isFinishing)return
@@ -58,16 +90,27 @@ class MainActivity : Activity() {
         if(engine==null) {
             content.removeAllViews(); renderedPage=""
             summary.text=service?.startupStatus ?: "Offline communication is stopped"
+            if(pendingSOS!=null) {
+                line("Starting SOS. Nothing has been sent yet.")
+                button("Discard pending SOS") { pendingSOS=null; refresh() }
+            } else emergencyActions()
             line("Communicate with participating devices on your local Wi-Fi network. Internet access is not required. MeshDrop supplements emergency services.")
             line("Starting shares your GPS position with connected participants for routing. Assistance announcements are public to eligible peers. Keep sensitive personal details out of requests.")
             button("Start offline communication") { start() }; return
         }
-        summary.text="${engine.peerCount} discovered devices · ${if(engine.currentPosition()==null) "Waiting for reliable GPS" else engine.locationStatus}\n${engine.boundaries.status} · ${engine.status}"
+        pendingSOS?.let { text ->
+            pendingSOS=null
+            runCatching { engine.request("Rescue",text); page="Requests" }
+                .onFailure { Toast.makeText(this,"SOS not saved. "+it.message,Toast.LENGTH_LONG).show() }
+        }
+        summary.text="${engine.peerCount} discovered devices · ${engine.locationStatus}\n${engine.boundaries.status} · ${engine.status}"
         if(page=="Home" && renderedPage=="Home")return
         content.removeAllViews(); renderedPage=page
         when(page) {
             "Home" -> {
-                line("Request assistance")
+                emergencyActions()
+                line("Other assistance")
+                button("Enable optional nearby discovery and notifications") { start() }
                 val category=Spinner(this).apply { adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,listOf("Medical","Rescue","Supplies","Other")) }; content.addView(category)
                 val description=EditText(this).apply { hint="Briefly describe the help you need"; maxLines=5; filters=arrayOf(android.text.InputFilter.LengthFilter(1000)) }; content.addView(description)
                 button("Submit assistance request") { engine.request(category.selectedItem.toString(),description.text.toString()); page="Requests"; refresh() }
@@ -106,15 +149,37 @@ class MainActivity : Activity() {
                 for(m in engine.database.conversations().takeLast(100))line("${m.getString("direction")} · ${m.getString("peer").take(12)}…\n${m.getString("text")}\n${m.getString("state")}")
             }
             "Requests" -> {
-                val requests=engine.database.requests()
+                emergencyDial()
+                if(engine.currentPosition()==null)button("Check location settings") {
+                    startActivity(Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                }
+                val requests=engine.database.requests().sortedBy { it.getLong("created") }
                 if(requests.isEmpty())line("You have no assistance requests.")
                 for(r in requests.reversed()) {
                     val id=r.getString("id"); val state=RequestState.valueOf(r.getString("state"))
                     val packets=engine.database.packets(System.currentTimeMillis()).filter { it.root==id && it.requester==engine.identity.id }
                     val acknowledgements=packets.filter { it.kind=="request" }.flatMap { engine.database.delivered(it.id) }.toSet().size
                     line("${r.getString("category")} · ${state.name.lowercase().replace('_',' ')}\n${r.getString("text")}\n$acknowledgements peers acknowledged storage")
+                    if(r.getLong("expires")<=System.currentTimeMillis() && state !in Lifecycle.terminal) {
+                        line("Expired. Start a new request if you still need help.")
+                        continue
+                    }
+                    if(state==RequestState.EXPIRED)line("Search ended. Start another request if you still need help.")
                     if(state !in Lifecycle.terminal && state!=RequestState.ACCEPTED) {
-                        for(offer in packets.filter { it.kind=="offer" })button("Accept ${engine.credentials.verify(offer.body.optJSONObject("credential"),offer.origin)?:"unverified volunteer"} ${offer.origin.take(8)}…") {
+                        val minutes=(r.getLong("expires")-System.currentTimeMillis()+59999)/60000
+                        val radius=engine.searchRadius(r.getString("category"),r.getInt("stage"))
+                        line(when {
+                            !r.has("position") -> "Saved here only. Waiting for a reliable location and offline boundary match."
+                            engine.currentPosition()==null -> "Forwarding paused. Waiting for a fresh location."
+                            acknowledgements==0 -> "No device has confirmed storage yet. Retrying automatically."
+                            else -> "Storage confirmed. Rescue is still unconfirmed."
+                        })
+                        line("Search limit ${radius} m from initial fix · ${minutes} min left. Reach depends on connected devices.")
+                        if(r.has("position")) {
+                            val p=MeshPacket.position(r.getJSONArray("position"))
+                            line("Initial GPS: ${p.latitude}, ${p.longitude} (±${p.accuracy.toInt()} m)")
+                        }
+                        for(offer in packets.filter { engine.matchesOffer(it,r) })button("Accept ${engine.credentials.verify(offer.body.optJSONObject("credential"),offer.origin)?:"unverified volunteer"} ${offer.origin.take(8)}…") {
                             AlertDialog.Builder(this).setTitle("Accept assistance?").setMessage((engine.credentials.verify(offer.body.optJSONObject("credential"),offer.origin)?.let { "Credential verified: $it. " }?:"This participant has no verified responder credential. ")+"Accepting stops further search; it does not confirm that help has arrived.")
                                 .setPositiveButton("Accept") { _,_ -> runCatching { engine.closeRequest(id,"accepted",offer.id); refresh() }.onFailure { Toast.makeText(this,it.message,Toast.LENGTH_LONG).show() } }.setNegativeButton("Keep searching",null).show()
                         }

@@ -17,12 +17,12 @@ class GnssLocation(private val context: Context, private val status: (String) ->
         if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             status("Precise location permission required"); return
         }
-        if (!manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) { status("GPS disabled"); return }
+
         if (active) return
         try {
             manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 0f, this, Looper.getMainLooper())
             active = true
-            status("Waiting for satellite positioning")
+            status(if(manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) "Waiting for satellite positioning" else "GPS disabled")
         } catch (e: Exception) { status("GPS unavailable: " + e.message) }
     }
     override fun onLocationChanged(location: Location) {
@@ -36,7 +36,7 @@ class GnssLocation(private val context: Context, private val status: (String) ->
         status("GNSS fix acquired; accuracy " + location.accuracy.toInt() + " m.")
     }
     override fun onProviderDisabled(provider: String) { status("GPS disabled") }
-    override fun onProviderEnabled(provider: String) { status("Waiting for satellite positioning") }
+    override fun onProviderEnabled(provider: String) { status(if(manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) "Waiting for satellite positioning" else "GPS disabled") }
     @Deprecated("Legacy callback")
     override fun onStatusChanged(provider: String?, state: Int, extras: Bundle?) {}
     fun stop() { if (active) manager.removeUpdates(this); active = false }

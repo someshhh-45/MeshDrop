@@ -14,7 +14,7 @@ class RoutingConfiguration(context:Context) {
     init { require(value.getInt("version")==1); require(policies.values.map { it.radii.size }.distinct().size==1) }
     private fun read(category:String):SearchPolicy {
         val radii=value.getJSONObject("categories").getJSONArray(category)
-        return SearchPolicy((0 until radii.length()).map { radii.getDouble(it) },value.getLong("expansionMs"),value.getLong("lifetimeMs"),value.getInt("maxHops"),value.getInt("replication"))
+        return SearchPolicy((0 until radii.length()).map { radii.getDouble(it) },value.getLong(if(category=="Rescue" || category=="Medical") "urgentExpansionMs" else "expansionMs"),value.getLong("lifetimeMs"),value.getInt("maxHops"),value.getInt("replication"))
     }
     fun forCategory(category:String)=policies.getValue(category)
 }

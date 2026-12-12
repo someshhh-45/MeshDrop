@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "org.meshdrop.mobile"
     compileSdk = 36
-    defaultConfig { applicationId = "org.meshdrop.mobile"; minSdk = 26; targetSdk = 35; versionCode = 2; versionName = "0.2-native-assistance" }
+    defaultConfig { applicationId = "org.meshdrop.mobile"; minSdk = 26; targetSdk = 35; versionCode = 3; versionName = "0.3-flood-assistance" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 }
 kotlin { jvmToolchain(17) }

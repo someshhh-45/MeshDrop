@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import './App.css';
-type Request={id:string;text:string;category:string;state:string;stage:number};
+type Request={id:string;text:string;category:string;state:string;stage:number;radius:number;expires:number};
 type Message={id:string;root:string;origin:string;requester:string;kind:string;text:string;category:string;acknowledged:number};
 type State={self:string;location:boolean;discovered:number;peers:{id:string;lastContact:number}[];requests:Request[];messages:Message[];events:{at:number;kind:string;id?:string;peer?:string}[]};
 export default function NativeDesktop(){
@@ -8,13 +8,19 @@ export default function NativeDesktop(){
  useEffect(()=>{let stopped=false;let timer:ReturnType<typeof setTimeout>;const connect=()=>{const ws=new WebSocket('ws://127.0.0.1:8787');socket.current=ws;ws.onmessage=e=>{try{const data=JSON.parse(String(e.data));if(data.type==='native-state')setState(data);if(data.type==='error')setError(data.message);}catch{/* invalid bridge response */}};ws.onclose=()=>{setState(undefined);if(!stopped)timer=setTimeout(connect,2000);};};connect();return()=>{stopped=true;clearTimeout(timer);socket.current?.close();};},[]);
  const send=(value:object)=>{if(socket.current?.readyState!==WebSocket.OPEN){setError('Local service is unavailable. Start npm run native:desktop.');return;}socket.current.send(JSON.stringify(value));setError('');};
  useEffect(()=>{if(!sharing)return;const watch=navigator.geolocation.watchPosition(p=>{if(socket.current?.readyState===WebSocket.OPEN)socket.current.send(JSON.stringify({type:'location',fix:{latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy,timestamp:p.timestamp}}));},e=>setError(e.message),{enableHighAccuracy:true,maximumAge:0,timeout:20000});return()=>{navigator.geolocation.clearWatch(watch);if(socket.current?.readyState===WebSocket.OPEN)socket.current.send(JSON.stringify({type:'location',fix:null}));};},[sharing]);
- const closed=(root:string)=>state?.messages.some(m=>m.root===root&&['accepted','cancelled','resolved'].includes(m.kind));
- const nearby=state?.messages.filter(m=>m.kind==='request'&&m.requester!==state.self&&!closed(m.root)).filter((m,i,a)=>a.findLastIndex(x=>x.root===m.root)===i)??[];
+ const closed=(root:string,requester:string)=>state?.messages.some(m=>m.root===root&&m.requester===requester&&['accepted','cancelled','resolved'].includes(m.kind));
+ const nearby=state?.messages.filter(m=>m.kind==='request'&&m.requester!==state.self&&!closed(m.root,m.requester)).filter((m,i,a)=>a.findLastIndex(x=>x.root===m.root&&x.requester===m.requester)===i)??[];
  return <main style={{maxWidth:1000,margin:'auto',padding:32,color:'#dbe9f2',fontFamily:'system-ui'}}>
   <header><h1>MeshDrop</h1><p>Offline assistance · native device network</p><p>{state?`${state.peers.length} authenticated contacts · ${state.discovered} advertised devices · ${state.location?'Location ready':'Waiting for reliable location'}`:'Waiting for native desktop service — run npm run native:desktop'}</p></header>
   <nav style={{display:'flex',gap:12,flexWrap:'wrap'}}>{['Home','Nearby','Requests','Monitor'].map(t=><button key={t} onClick={()=>setTab(t)} aria-pressed={tab===t}>{t}</button>)}</nav>
   {error&&<p role="alert" style={{color:'#ffb5aa'}}>{error}</p>}
-  {tab==='Home'&&<section><h2>Request assistance</h2><p>Assistance announcements are public and signed. Your location is shared with participating devices for routing. Browser positioning may require network services and is not guaranteed offline GPS.</p>
+  {tab==='Home'&&<section><h2>Need rescue?</h2>
+   <button style={{background:'#ab1937',color:'white',padding:'16px 24px',fontWeight:700,fontSize:18}} disabled={!state} onClick={()=>{
+    if(!window.confirm('Queue a public flood rescue request and enable location sharing? Anyone can participate. This does not dispatch emergency services.'))return;
+    if(navigator.geolocation)setSharing(true);
+    send({type:'request',category:'Rescue',text:'Flood rescue needed. '+description.trim().slice(0,900)});setTab('Requests');
+   }}>Flood SOS · Request rescue</button>
+   <p>India emergency dialer · <a style={{color:'#8cdafa'}} href="tel:112">112</a>. MeshDrop cannot place the call for you.</p><p>Assistance announcements are public and signed. Your location is shared with participating devices for routing. Browser positioning may require network services and is not guaranteed offline GPS.</p>
    <button onClick={()=>{if(!navigator.geolocation){setError('Browser location is unsupported');return;}setSharing(!sharing);}}>{sharing?'Stop sharing location':'Enable location sharing'}</button>
    <form onSubmit={e=>{e.preventDefault();send({type:'request',text:description,category});setTab('Requests');}} style={{display:'grid',gap:16,marginTop:24}}>
     <label>Assistance category <select value={category} onChange={e=>setCategory(e.target.value)}>{['Medical','Rescue','Supplies','Other'].map(c=><option key={c}>{c}</option>)}</select></label>
@@ -22,8 +28,9 @@ export default function NativeDesktop(){
     <button disabled={!state||!description.trim()}>Request assistance</button>
    </form><p>Requests are stored locally while disconnected. MeshDrop supplements official emergency services. Private conversations are currently available between Android participants; this desktop view handles public assistance.</p></section>}
   {tab==='Nearby'&&<section><h2>Nearby requests</h2>{nearby.length===0?<p>No eligible requests received.</p>:nearby.map(m=><article key={m.id}><h3>{m.category}</h3><p>{m.text}</p><button onClick={()=>send({type:'offer',id:m.id})}>Offer assistance as an unverified volunteer</button></article>)}</section>}
-  {tab==='Requests'&&<section><h2>Your requests</h2>{state?.requests.length?state.requests.map(r=><article key={r.id}><h3>{r.category} · {r.state}</h3><p>{r.text}</p><p>{state.messages.filter(m=>m.root===r.id&&m.kind==='request').reduce((n,m)=>n+m.acknowledged,0)} stored-copy acknowledgements across search stages. This does not confirm assistance.</p>
-   {!['accepted','resolved','cancelled','Expired'].includes(r.state)&&<><button onClick={()=>send({type:'close',id:r.id,outcome:'cancelled'})}>Cancel request</button>{state.messages.filter(m=>m.kind==='offer'&&m.root===r.id).map(m=><button key={m.id} onClick={()=>{if(window.confirm('Accept this unverified participant? This stops the search but does not confirm rescue.'))send({type:'close',id:r.id,outcome:'accepted',offerId:m.id});}}>Accept unverified offer {m.origin.slice(0,8)}…</button>)}</>}
+  {tab==='Requests'&&<section><h2>Your requests</h2>{state?.requests.length?state.requests.slice().reverse().map(r=><article key={r.id}><h3>{r.category} · {r.state}</h3><p>{r.text}</p>
+   {!['accepted','resolved','cancelled','Expired'].includes(r.state)&&<p>{!state.location?'Waiting for location. Forwarding paused.':!state.discovered&&!state.peers.length?'No peer visible. Retrying automatically.':'Delivery depends on a connected path.'} Search limit {r.radius} m · expires {new Date(r.expires).toLocaleTimeString()}</p>}<p>{state.messages.filter(m=>m.root===r.id&&m.kind==='request').reduce((n,m)=>n+m.acknowledged,0)} stored-copy acknowledgements across search stages. This does not confirm assistance.</p>
+   {!['accepted','resolved','cancelled','Expired'].includes(r.state)&&<><button onClick={()=>send({type:'close',id:r.id,outcome:'cancelled'})}>Cancel request</button>{state.messages.filter(m=>m.kind==='offer'&&m.requester===state.self&&m.root===r.id).map(m=><button key={m.id} onClick={()=>{if(window.confirm('Accept this unverified participant? This stops the search but does not confirm rescue.'))send({type:'close',id:r.id,outcome:'accepted',offerId:m.id});}}>Accept unverified offer {m.origin.slice(0,8)}…</button>)}</>}
    {r.state==='accepted'&&<button onClick={()=>send({type:'close',id:r.id,outcome:'resolved'})}>Mark assistance resolved</button>}
   </article>):<p>No saved requests.</p>}</section>}
   {tab==='Monitor'&&<section><h2>Device monitoring</h2><p>Observed contacts only. Missing contacts do not prove a network partition; advertised devices are not necessarily reachable.</p><h3>Authenticated contacts</h3>{state?.peers.map(p=><p key={p.id}>{p.id.slice(0,20)}… · last exchange {new Date(p.lastContact).toLocaleTimeString()}</p>)}<h3>Local events</h3>{state?.events.map((e,i)=><p key={i}>{new Date(e.at).toLocaleTimeString()} · {e.kind}{e.peer?` · ${e.peer.slice(0,12)}…`:''}</p>)}</section>}

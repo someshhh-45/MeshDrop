@@ -19,10 +19,10 @@
       4000
     ],
     "Supplies": [
+      250,
       500,
       1000,
-      2000,
-      4000
+      2000
     ],
     "Other": [
       500,
@@ -31,5 +31,6 @@
       4000
     ]
   },
-  "boundaryLevel": "ADM1"
+  "boundaryLevel": "ADM1",
+  "urgentExpansionMs": 15000
 }

@@ -53,7 +53,13 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
         if((configuration.strictRegion || packet.body.optBoolean("strictRegion",false)) && (p==null || boundaries.region(p)!=packet.body.getString("region")))return false
         return GeoPolicy.eligible(packet.position,p,configuration.forCategory(packet.body.getString("category")).radii[packet.stage],System.currentTimeMillis())
     }
-    fun request(category:String,text:String) {
+    fun searchRadius(category:String,stage:Int)=configuration.forCategory(category).radii[stage].toInt()
+    @Synchronized fun request(category:String,text:String) {
+        val existing=database.requests().any {
+            it.getString("text")==text.trim() && it.getString("category")==category &&
+            it.getLong("expires")>System.currentTimeMillis() && !it.has("closure")
+        }
+        if(existing)return
         require(category in setOf("Medical","Rescue","Supplies","Other") && text.trim().length in 1..1000)
         require(database.requests().size<100) { "Saved request storage full; retention cleanup is pending" }
         require(database.requests().count { it.getString("state") !in Lifecycle.terminal.map { s -> s.name } }<10) { "Active request limit reached" }
@@ -103,7 +109,13 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
         directPeers.entries.removeAll { now-it.value>120000 }
         runCatching { direct.discover() }.onFailure { status="Wi-Fi Direct unavailable. LAN discovery continues." }
         val endpoints=(discovery.endpoints()+directPeers.keys).distinct().take(16)
-        val live=database.packets(now).sortedBy { if(it.kind in setOf("accepted","cancelled","resolved"))0 else 1 }
+        notify()
+        val live=database.packets(now).sortedBy { when {
+            it.kind in setOf("accepted","cancelled","resolved") -> 0
+            it.kind in setOf("offer","receipt","chat") -> 1
+            it.body.getString("category") in setOf("Rescue","Medical") -> 2
+            else -> 3
+        } }
         var attempts=0
         for(packet in live) {
             if(attempts>=16)break
@@ -165,7 +177,7 @@ class MeshEngine(context: Context, private val notify: () -> Unit) : AutoCloseab
         database.conversation(JSONObject().put("id",id).put("peer",contact.origin).put("text",text.trim()).put("at",now).put("direction","sent").put("state","Queued; awaiting recipient confirmation"))
         notify()
     }
-    private fun matchesOffer(packet:MeshPacket,r:JSONObject):Boolean {
+    fun matchesOffer(packet:MeshPacket,r:JSONObject):Boolean {
         if(packet.kind!="offer" || packet.origin==identity.id || packet.requester!=identity.id ||
             packet.root!=r.getString("id") || !r.has("position")) return false
         return packet.position==MeshPacket.position(r.getJSONArray("position")) &&
