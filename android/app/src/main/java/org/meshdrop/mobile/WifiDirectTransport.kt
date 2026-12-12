@@ -16,7 +16,7 @@ class WifiDirectTransport(private val context:Context, private val endpoint:(Ine
     private var lastDiscovery=0L
     private val action=object:WifiP2pManager.ActionListener {
         override fun onSuccess() {}
-        override fun onFailure(reason:Int) { connecting=false; status("Wi-Fi Direct unavailable ($reason); LAN remains available") }
+        override fun onFailure(reason:Int) { connecting=false; status(if(reason==WifiP2pManager.BUSY) "Wi-Fi Direct busy. Retrying on the next discovery cycle. Local Wi-Fi remains enabled." else "Wi-Fi Direct unavailable ($reason). Local Wi-Fi remains enabled.") }
     }
     private val receiver=object:BroadcastReceiver() {
         override fun onReceive(context:Context,intent:Intent) {

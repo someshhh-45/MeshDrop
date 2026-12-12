@@ -7,7 +7,8 @@ import java.security.MessageDigest
 import kotlin.math.*
 
 /** Offline polygons with bounding-box indexing and conservative uncertainty exclusion. */
-class BoundaryDatabase(context: Context, level:String="ADM1") {
+class BoundaryDatabase internal constructor(level:String, open:(String)->java.io.InputStream) {
+    constructor(context:Context,level:String="ADM1"):this(level,{ context.assets.open(it) })
     private data class Point(val x: Double,val y: Double)
     private data class Zone(val id: String,val polygons: List<List<List<Point>>>,val minX:Double,val minY:Double,val maxX:Double,val maxY:Double)
     private var zones: List<Zone> = emptyList()
@@ -17,15 +18,15 @@ class BoundaryDatabase(context: Context, level:String="ADM1") {
         runCatching {
             require(level in setOf("ADM0","ADM1","ADM2"))
             val stem=if(level=="ADM1")"boundaries" else "boundaries-$level"
-            val bytes=java.util.zip.GZIPInputStream(context.assets.open("$stem.geojson.gz")).use { it.readBytes() }
-            val meta=JSONObject(context.assets.open("$stem.metadata.json").bufferedReader().use { it.readText() })
+            val bytes=open("active.mapdata").use { it.readBytes() }
+            val meta=JSONObject(open("$stem.metadata.json").bufferedReader().use { it.readText() })
             val hash=MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
             require(hash==meta.getString("sha256")) { "Boundary integrity check failed" }
             zones=parse(JSONObject(String(bytes,Charsets.UTF_8)))
             dataset=hash; status="Offline boundaries ready"
         }.onFailure { error ->
-            android.util.Log.e("MeshDrop", "Offline boundary initialization failed for $level", error)
-            status="Offline boundaries unavailable; geographical requests blocked (${error.javaClass.simpleName}: ${error.message ?: "no detail"})"
+            runCatching { android.util.Log.e("MeshDrop", "Offline boundary initialization failed for $level", error) }
+            status="Map unavailable · ${error.javaClass.simpleName}. Requests stay on this device."
         }
     }
     private fun parse(json:JSONObject):List<Zone> {

@@ -30,8 +30,18 @@ class MainActivity : Activity() {
         outer.addView(TextView(this).apply { text="MeshDrop"; textSize=30f; setTextColor(Color.rgb(20,45,65)) })
         summary=TextView(this).apply { textSize=14f; setPadding(0,12,0,12) }; outer.addView(summary)
         val nav=LinearLayout(this)
-        for(name in listOf("Home","Nearby","Requests","Messages"))nav.addView(Button(this).apply { text=name; setOnClickListener { page=name; refresh() } },LinearLayout.LayoutParams(0,-2,1f))
+        for(name in listOf("Home","Nearby","Requests","Messages"))nav.addView(Button(this).apply { text=name
+            isAllCaps=false
+            setSingleLine()
+            setPadding(2,0,2,0)
+            setAutoSizeTextTypeUniformWithConfiguration(10,15,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+            setOnClickListener { page=name; refresh() } },LinearLayout.LayoutParams(0,-2,1f))
         outer.addView(nav)
+        outer.setOnApplyWindowInsetsListener { view,insets ->
+            @Suppress("DEPRECATION")
+            view.setPadding(24,32+insets.systemWindowInsetTop,24,16+insets.systemWindowInsetBottom)
+            insets
+        }
         val scroll=ScrollView(this); content=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }; scroll.addView(content); outer.addView(scroll)
         setContentView(outer); refresh()
     }
@@ -182,6 +192,7 @@ class MainActivity : Activity() {
                         val minutes=(r.getLong("expires")-System.currentTimeMillis()+59999)/60000
                         val radius=engine.searchRadius(r.getString("category"),r.getInt("stage"))
                         line(when {
+                            engine.boundaries.dataset.isBlank() -> "Map unavailable. This request cannot be forwarded."
                             !r.has("position") -> "Saved here only. Waiting for a reliable location and offline boundary match."
                             engine.currentPosition()==null -> "Forwarding paused. Waiting for a fresh location."
                             acknowledgements==0 -> "No device has confirmed storage yet. Retrying automatically."
