@@ -93,10 +93,10 @@ These are configurable policy values, not measured radio coverage or guarantees 
 
 ### Desktop
 
-Requires Node.js 24 and npm. Clone the repository and select the `amster` branch.
+Requires Node.js 24 and npm. Clone the repository and select the `master` branch.
 
 ```sh
-git clone -b amster https://github.com/someshhh-45/MeshDrop.git
+git clone -b master https://github.com/someshhh-45/MeshDrop.git
 cd MeshDrop
 npm ci --include=optional
 npm run native:desktop
