@@ -122,7 +122,7 @@ Open `android/` in Android Studio with JDK 17 and Android SDK 36, or run the fol
 gradle -p android :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-A successful [Android CI build](../../actions/workflows/android.yml) also publishes a debug APK artifact. Use matching Android and desktop protocol revisions and consenting devices on an isolated test network. For a controlled demonstration, follow the [rescue workflow guide](docs/rescue-review.md) using non-sensitive test requests.
+A successful [Android CI build](https://github.com/someshhh-45/MeshDrop/actions/workflows/android.yml) also publishes a debug APK artifact. Use matching Android and desktop protocol revisions and consenting devices on an isolated test network. For a controlled demonstration, follow the [rescue workflow guide](docs/rescue-review.md) using non-sensitive test requests.
 
 ### Development checks
 
