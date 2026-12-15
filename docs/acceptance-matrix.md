@@ -1,6 +1,6 @@
 # Requirements acceptance matrix
 
-Branch: `amster`, as requested in the latest instruction (overrides the attached prompt's main-branch instruction). No physical-device results are claimed. No requirement is accepted and complete merely because source exists.
+Branch: `master` (formerly `amster`). No physical-device results are claimed. No requirement is accepted and complete merely because source exists.
 
 Automated evidence is recorded separately in validation.md. Physical validation is **Blocked** for every hardware-dependent row: this environment has no attached phones. Native source status remains **Implemented but unverified** until Android CI confirms compilation and applicable tests. Existing desktop tests are not native transport tests.
 
