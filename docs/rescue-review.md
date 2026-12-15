@@ -1,4 +1,4 @@
-# Rescue workflow review · amster
+# Rescue workflow review · master
 
 ## Use on a trusted laptop
 
@@ -40,7 +40,7 @@ See [acceptance matrix](acceptance-matrix.md) for module-level status and [physi
 | 23 Execution | Incremental branch commits. Hardware and deployment phases remain open. |
 | 24 Deliverables | Debug APK, desktop, protocol, storage and installation docs available. Physical evidence and release approval missing. |
 | 25 Presentation | Use real devices on a controlled network. A local desk shows only observed activity. |
-| 26 Verification | Branch amster follows the user's explicit branch instruction. Report separate automated and physical outcomes. |
+| 26 Verification | Branch `master` is the renamed development branch. Report separate automated and physical outcomes. |
 
 ## Phone responsiveness check
 
